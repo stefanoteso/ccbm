@@ -1,0 +1,244 @@
+"""Concept probe and inference layer, both linear and fit with sklearn on
+frozen (cached) backbone features. No deep-learning framework needed here.
+
+Concept representation is deliberately NOT uniform, to stay coherent with
+ccbm.oracle's certificate (a box on ungrouped concepts, a probability simplex
+on each one-hot group):
+  - ungrouped concepts are logits (pre-sigmoid activations), matching the
+    paper's default convention -- box constraints act directly on these;
+  - each one-hot group (e.g. CUB's "has_bill_shape::*") is fit as a single
+    multinomial (softmax) classifier over the group's members, so its
+    predicted values are probabilities that sum to 1 across the group by
+    construction -- consistent with the oracle's simplex constraint on the
+    *same* quantity for both observed and counterfactual values. Fitting each
+    grouped concept as an independent sigmoid (as if it were a free logit)
+    would make the observed c and the simplex-constrained counterfactual c'
+    live in incompatible spaces.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import f1_score
+
+
+@dataclass
+class ConceptProbe:
+    k: int
+    ungrouped_idx: np.ndarray  # (k_ungrouped,)
+    W_ungrouped: np.ndarray  # (k_ungrouped, d)
+    b_ungrouped: np.ndarray  # (k_ungrouped,)
+    groups: list[np.ndarray] = field(default_factory=list)
+    group_classifiers: list[LogisticRegression | None] = field(default_factory=list)
+
+    def logits(self, Z: np.ndarray) -> np.ndarray:
+        """Returns (k,) for a single instance or (N, k) for a batch: logits at
+        ungrouped indices, softmax probabilities (summing to 1 within each
+        group) at grouped indices."""
+        Z2d = Z[None, :] if Z.ndim == 1 else Z
+        out = np.zeros((Z2d.shape[0], self.k), dtype=np.float64)
+        if self.ungrouped_idx.size:
+            out[:, self.ungrouped_idx] = Z2d @ self.W_ungrouped.T + self.b_ungrouped
+        for group_idx, clf in zip(self.groups, self.group_classifiers):
+            if clf is None:
+                # degenerate single-member "group": always fully active.
+                out[:, group_idx] = 1.0
+                continue
+            proba = clf.predict_proba(
+                Z2d
+            )  # (n, len(clf.classes_)), classes_ subset of 0..len(group_idx)-1
+            out[:, group_idx[clf.classes_]] = proba
+        return out[0] if Z.ndim == 1 else out
+
+    def hard_labels(self, Z: np.ndarray) -> np.ndarray:
+        """(N, k) binary array for F1 evaluation: logit > 0 for ungrouped
+        concepts, argmax-is-1-rest-0 within each group."""
+        c = self.logits(Z)
+        hard = np.zeros_like(c)
+        if self.ungrouped_idx.size:
+            hard[:, self.ungrouped_idx] = (c[:, self.ungrouped_idx] > 0).astype(float)
+        for group_idx in self.groups:
+            winner = group_idx[np.argmax(c[:, group_idx], axis=1)]
+            hard[np.arange(c.shape[0]), winner] = 1.0
+        return hard
+
+
+def fit_concept_probe(
+    Z_train: np.ndarray,
+    C_train: np.ndarray,
+    groups: list[np.ndarray] | None = None,
+    max_iter: int = 2000,
+    verbose: bool = True,
+) -> ConceptProbe:
+    """Fits one independent logistic-regression probe per ungrouped concept,
+    and one multinomial (softmax) classifier per one-hot group."""
+    k = C_train.shape[1]
+    groups = groups or []
+    grouped_mask = np.zeros(k, dtype=bool)
+    for g in groups:
+        grouped_mask[g] = True
+    ungrouped_idx = np.nonzero(~grouped_mask)[0]
+
+    W = np.zeros((ungrouped_idx.size, Z_train.shape[1]), dtype=np.float64)
+    b = np.zeros(ungrouped_idx.size, dtype=np.float64)
+    for row, j in enumerate(ungrouped_idx):
+        if verbose and (row % 20 == 0 or row == ungrouped_idx.size - 1):
+            print(
+                f"  concept probe: ungrouped concept {row + 1}/{ungrouped_idx.size}",
+                flush=True,
+            )
+        col = C_train[:, j]
+        if len(np.unique(col)) < 2:
+            b[row] = 20.0 if col[0] > 0 else -20.0
+            continue
+        clf = LogisticRegression(max_iter=max_iter)
+        clf.fit(Z_train, col)
+        W[row] = clf.coef_[0]
+        b[row] = clf.intercept_[0]
+
+    group_classifiers: list[LogisticRegression | None] = []
+    for gi, g in enumerate(groups):
+        if verbose:
+            print(
+                f"  concept probe: group {gi + 1}/{len(groups)} ({g.size} members)",
+                flush=True,
+            )
+        if g.size < 2:
+            group_classifiers.append(None)
+            continue
+        local_target = np.argmax(C_train[:, g], axis=1)  # 0..len(g)-1
+        if len(np.unique(local_target)) < 2:
+            # every training example picked the same group member: a plain
+            # constant classifier (still fit, to keep the predict_proba
+            # interface uniform) -- LogisticRegression needs >=2 classes, so
+            # fall back to None (handled as "always active" is wrong here;
+            # instead treat as a one-class probe returning 1.0 on that class).
+            clf = _ConstantGroupClassifier(int(np.unique(local_target)[0]))
+        else:
+            clf = LogisticRegression(max_iter=max_iter)
+            clf.fit(Z_train, local_target)
+        group_classifiers.append(clf)
+
+    return ConceptProbe(
+        k=k,
+        ungrouped_idx=ungrouped_idx,
+        W_ungrouped=W,
+        b_ungrouped=b,
+        groups=groups,
+        group_classifiers=group_classifiers,
+    )
+
+
+class _ConstantGroupClassifier:
+    """Fallback for a group where every training example activates the same
+    member: exposes the same predict_proba(Z) -> (N, 1) / classes_ interface
+    as sklearn, always predicting that one class with probability 1."""
+
+    def __init__(self, class_idx: int):
+        self.classes_ = np.array([class_idx])
+
+    def predict_proba(self, Z: np.ndarray) -> np.ndarray:
+        return np.ones((Z.shape[0], 1), dtype=np.float64)
+
+
+def fit_inference_layer(
+    C_train: np.ndarray,
+    y_train: np.ndarray,
+    sparse: bool = False,
+    C: float = 1.0,
+    max_iter: int = 2000,
+    verbose: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Fit the (dense or L1-sparse) linear inference layer f: concept
+    activations (logits for ungrouped concepts, probabilities for grouped
+    ones) -> class.
+
+    Returns (W, b) with W of shape (m, k), b of shape (m,), matching the
+    ccbm.certify / ccbm.oracle convention.
+    """
+    if sparse:
+        # l1_ratio=1.0 (with the deprecated `penalty` argument left unset) is
+        # the canonical way to request pure L1 on sklearn >= 1.8, where
+        # `penalty` is deprecated and slated for removal in 1.10 -- passing
+        # penalty="l1" there raises deprecation/inconsistency warnings and will
+        # break outright in 1.10. The REQUIREMENT is sklearn >= 1.8 (pinned in
+        # pyproject.toml): on older sklearn, l1_ratio is ignored unless
+        # penalty="elasticnet", so this call would silently fit L2 (dense) and
+        # invert the whole per-class-L1 sparsity story.
+        # NOTE: same near-separability caveat as the dense path below applies
+        # here too once C is weak enough -- SAGA can take a very long time to
+        # hit max_iter's worth of epochs on a large multiclass problem.
+        # verbose=1 (sklearn's own per-epoch SAGA logging) makes a slow fit
+        # diagnosable instead of silently hanging.
+        clf = LogisticRegression(
+            l1_ratio=1.0, solver="saga", C=C, max_iter=max_iter, verbose=int(verbose)
+        )
+    else:
+        # NOTE: ground-truth (or otherwise near-perfectly class-predictive)
+        # concept labels can make classes near-linearly-separable, in which
+        # case a very weak penalty (large C) makes L-BFGS converge
+        # extremely slowly chasing an effectively unbounded optimum. Callers
+        # fitting a "dense" baseline on such data should pass a moderate C
+        # (e.g. 1-100), not a near-unregularized one.
+        clf = LogisticRegression(
+            C=C, solver="lbfgs", max_iter=max_iter, verbose=int(verbose)
+        )
+    clf.fit(C_train, y_train)
+    W, b = clf.coef_, clf.intercept_
+    if W.shape[0] == 1:
+        # binary sklearn convention returns a single row; expand to the
+        # 2-row (m=2) form our certify/oracle code expects.
+        W = np.vstack([-W, W])
+        b = np.concatenate([-b, b])
+    return W, b
+
+
+def concept_f1(C_true: np.ndarray, C_pred_hard: np.ndarray) -> float:
+    """C_pred_hard should come from ConceptProbe.hard_labels, not raw logits/probabilities.
+
+    NOTE: this macro-averages sklearn's per-COLUMN binary F1 over every raw
+    activation (e.g. all 312 CUB attribute columns). For one-hot GROUPS this
+    over-weights large groups relative to small ones -- a 15-member group
+    contributes 15x the terms to the average that a 3-member group does, even
+    though both are exactly one categorical concept. Use concept_f1_categorical
+    for an average over actual concept VARIABLES instead.
+    """
+    return float(f1_score(C_true, C_pred_hard, average="macro", zero_division=0))
+
+
+def concept_f1_categorical(
+    C_true: np.ndarray,
+    C_pred_hard: np.ndarray,
+    groups: list[np.ndarray],
+    ungrouped_idx: np.ndarray,
+) -> float:
+    """Concept-level F1, macro-averaged over actual concept VARIABLES (one
+    score per one-hot group -- multiclass F1 over its own members -- plus one
+    score per standalone/ungrouped binary attribute), not over raw activation
+    columns. This is the "appropriate" F1 for a mix of categorical and binary
+    concepts: each concept counts once in the average regardless of how many
+    binary columns it's encoded into.
+
+    C_true, C_pred_hard: (N, k) multi-hot ground truth / ConceptProbe.hard_labels
+    output (same convention as concept_f1). groups/ungrouped_idx come from the
+    fitted ConceptProbe (probe.groups, probe.ungrouped_idx).
+    """
+    scores = []
+    for g in groups:
+        true_local = np.argmax(C_true[:, g], axis=1)
+        pred_local = np.argmax(C_pred_hard[:, g], axis=1)
+        scores.append(
+            f1_score(true_local, pred_local, average="macro", zero_division=0)
+        )
+    for i in ungrouped_idx:
+        scores.append(
+            f1_score(C_true[:, i], C_pred_hard[:, i], average="binary", zero_division=0)
+        )
+    return float(np.mean(scores)) if scores else 0.0
+
+
+def label_f1(y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    return float(f1_score(y_true, y_pred, average="macro", zero_division=0))

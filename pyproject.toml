@@ -1,0 +1,44 @@
+[project]
+name = "ccbm"
+version = "0.1.0"
+description = "Certified concept-based explanations for concept bottleneck models"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "scipy",
+    "matplotlib",
+    # >= 1.8: l1_ratio=1.0 (with `penalty` unset) reliably requests pure L1 in
+    # fit_inference_layer. On older sklearn l1_ratio is ignored unless
+    # penalty="elasticnet", which would silently make the "L1" fit an L2 (dense)
+    # one and invert the per-class-sparsity results.
+    "scikit-learn>=1.8",
+    "black>=26.5.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "cvxpy",  # reference convex solver for cross-checking ccbm.group_lasso's FISTA (tests only)
+]
+
+[project.optional-dependencies]
+features = [
+    "torch",
+    "torchvision",
+    "open-clip-torch",
+    "pillow",
+]
+grouplasso = [
+    "torch",
+    "glm-saga",
+    "tqdm",
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+torchvision = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
