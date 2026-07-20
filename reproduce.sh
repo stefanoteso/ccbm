@@ -59,8 +59,9 @@ PY
 echo "### Phase 1: CLIP feature extraction (skipped if already cached) ###"
 CLIP_MODEL="ViT-L-14-quickgelu"   # or ConvNext-Base; see embed.py's MODELS
 DEVICE="cpu"                      # or cuda
-[ -f features/cub_clip.npz ]    || $TASKSET uv run --extra features python embed.py --dataset cub    --model "$CLIP_MODEL" --device "$DEVICE"
-[ -f features/celeba_clip.npz ] || $TASKSET uv run --extra features python embed.py --dataset celeba --model "$CLIP_MODEL" --device "$DEVICE"
+ACCEL="cpu"                       # or gpu; must match DEVICE (see pyproject.toml's cpu/gpu extras)
+[ -f features/cub_clip.npz ]    || $TASKSET uv run --extra features --extra "$ACCEL" python embed.py --dataset cub    --model "$CLIP_MODEL" --device "$DEVICE"
+[ -f features/celeba_clip.npz ] || $TASKSET uv run --extra features --extra "$ACCEL" python embed.py --dataset celeba --model "$CLIP_MODEL" --device "$DEVICE"
 
 # --- Phase 2: no-backbone inference layers (Table 2 Support/Footprint + models)
 echo "### Phase 2: no-backbone inference layers ###"

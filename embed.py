@@ -1,10 +1,12 @@
 """Extract CLIP features for supported datasets.
 
-Requires the `features` optional dependency group (`uv sync --extra features`).
+Requires the `features` optional dependency group plus an accelerator group,
+`cpu` or `gpu` (mutually exclusive -- see pyproject.toml's tool.uv.sources,
+which points `gpu` at CUDA 13.2 wheels).
 
 Usage:
-    uv run --extra features python embed.py --dataset cub --model ViT-L-14-quickgelu
-    uv run --extra features python embed.py --dataset celeba --model ViT-L-14-quickgelu --device cuda
+    uv run --extra features --extra cpu python embed.py --dataset cub --model ViT-L-14-quickgelu
+    uv run --extra features --extra gpu python embed.py --dataset celeba --model ViT-L-14-quickgelu --device cuda
 """
 
 from __future__ import annotations
