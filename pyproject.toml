@@ -22,23 +22,43 @@ dev = [
 ]
 
 [project.optional-dependencies]
+# torch/torchvision are NOT listed here: pick an accelerator by also adding
+# `cpu` or `gpu` (see tool.uv.sources below), e.g.
+#   uv run --extra features --extra cpu python embed.py ...
+#   uv run --extra features --extra gpu python embed.py --device cuda ...
 features = [
-    "torch",
-    "torchvision",
     "open-clip-torch",
     "pillow",
 ]
-grouplasso = [
+cpu = [
     "torch",
-    "glm-saga",
-    "tqdm",
+    "torchvision",
+]
+gpu = [
+    "torch",
+    "torchvision",
+]
+[tool.uv]
+conflicts = [
+    [{ extra = "cpu" }, { extra = "gpu" }],
 ]
 
 [tool.uv.sources]
-torch = [{ index = "pytorch-cpu" }]
-torchvision = [{ index = "pytorch-cpu" }]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu132", extra = "gpu" },
+]
+torchvision = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu132", extra = "gpu" },
+]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
 explicit = true

@@ -77,18 +77,12 @@ _BACKBONE_SPARSE_C = {
 _CELEBA_NO_BACKBONE_SPARSE_C = [0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0]
 
 
-def build_configs(
-    sparse_c, group_lasso_lam=(), glmsaga_lam=()
-) -> list[tuple[str, str, float]]:
+def build_configs(sparse_c, group_lasso_lam=()) -> list[tuple[str, str, float]]:
     """The shared (name, kind, param) sweep: always dense, then per-class L1,
-    then (optionally) FISTA group-lasso and glm_saga group-lasso."""
+    then (optionally) FISTA group-lasso."""
     configs: list[tuple[str, str, float]] = [("dense", "dense", 1.0)]
     configs += [(f"sparse_C{c}", "l1", c) for c in sparse_c]
     configs += [(f"grouplasso_lam{lam}", "grouplasso", lam) for lam in group_lasso_lam]
-    configs += [
-        (f"grouplasso_glmsaga_lam{lam}", "grouplasso_glmsaga", lam)
-        for lam in glmsaga_lam
-    ]
     return configs
 
 
@@ -105,12 +99,6 @@ def fit_layer(
     --max-iter throughout."""
     if kind == "grouplasso":
         return fit_group_lasso_layer(Chat_tr, y_tr, lam=param, max_iter=args.max_iter)
-    if kind == "grouplasso_glmsaga":
-        from ccbm.group_lasso_glmsaga import fit_group_lasso_glmsaga_layer
-
-        return fit_group_lasso_glmsaga_layer(
-            Chat_tr, y_tr, lam=param, max_epochs=args.max_iter
-        )
     max_iter = args.l1_max_iter if (kind == "l1" and args.backbone) else args.max_iter
     return fit_inference_layer(
         Chat_tr,
@@ -186,7 +174,7 @@ def _train_no_backbone(args: argparse.Namespace) -> None:
             flush=True,
         )
 
-    configs = build_configs(sparse_c, glasso_lam, args.group_lasso_glmsaga_lam)
+    configs = build_configs(sparse_c, glasso_lam)
     fieldnames = list(extra) + [
         "sparsity",
         "label_f1",
@@ -380,14 +368,6 @@ def main() -> None:
         default=None,
         help="lambda per GLOBAL (across-class) group-lasso variant (ccbm.group_lasso FISTA) -- "
         "larger = sparser. Defaults per dataset (empty where there are no groups).",
-    )
-    parser.add_argument(
-        "--group-lasso-glmsaga-lam",
-        type=float,
-        nargs="+",
-        default=[],
-        help="no-backbone only: same, but MadryLab's glm_saga (VLG-CBM's solver). "
-        "Requires the `grouplasso` optional dependency group.",
     )
     parser.add_argument(
         "--max-iter",
