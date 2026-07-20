@@ -60,6 +60,19 @@ class CUBData:
     attribute_names: list[str]  # (k,) e.g. "has_bill_shape::curved_(up_or_down)"
     attribute_groups: list[np.ndarray]  # index arrays, one per "has_xxx::" prefix
 
+    @property
+    def attrs(self) -> np.ndarray:
+        """Alias for concept_labels: same (N, k) float32 {0,1} shape/meaning
+        as CelebAData.attrs, so callers (e.g. embed.py) can treat both
+        datasets uniformly."""
+        return self.concept_labels
+
+    @property
+    def split(self) -> np.ndarray:
+        """CelebA-style int split (0=train, 2=test; CUB has no val bucket),
+        derived from split_is_train for the same uniform-interface reason."""
+        return np.where(self.split_is_train, 0, 2)
+
 
 def load_cub(root: str | Path) -> CUBData:
     root = Path(root)
