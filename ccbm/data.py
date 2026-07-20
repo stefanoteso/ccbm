@@ -1,25 +1,5 @@
-"""CUB-200-2011 loading.
-
-Expects the standard Caltech layout, e.g.:
-    datasets/CUB_200_2011/attributes.txt
-    datasets/CUB_200_2011/CUB_200_2011/images/...
-    datasets/CUB_200_2011/CUB_200_2011/images.txt
-    datasets/CUB_200_2011/CUB_200_2011/image_class_labels.txt
-    datasets/CUB_200_2011/CUB_200_2011/train_test_split.txt
-    datasets/CUB_200_2011/CUB_200_2011/classes.txt
-    datasets/CUB_200_2011/CUB_200_2011/attributes/image_attribute_labels.txt
-
-Ground-truth concept labels are a class-level vote over the (noisy) per-image
-attribute annotations: every image of a class is assigned that class's vote
-outcome, not its own (noisy) per-image annotation. Unlike Koh et al. 2020's
-plain per-attribute >=0.5 threshold, the vote is taken PER ONE-HOT GROUP (e.g.
-"has_bill_shape::*") via argmax over the group's vote shares, ties broken
-uniformly at random -- see _one_hot_vote_per_group's docstring for why a plain
-per-attribute threshold is not one-hot in general (0/200 CUB classes were,
-empirically) and why filtering to a fixed attribute subset first (as Koh et
-al.'s 112-attribute list does) was tried and rejected (fabricates the wrong
-winner in 60.8% of class-groups).
-"""
+"""Dataset loaders: CUB-200-2011, CelebA, and four UCI tabular datasets (Zoo,
+Car Evaluation, Mushroom, Nursery)."""
 
 from __future__ import annotations
 
@@ -52,6 +32,27 @@ def _one_hot_vote_per_group(
 
 @dataclass
 class CUBData:
+    """Expects the standard Caltech layout, e.g.:
+        datasets/CUB_200_2011/attributes.txt
+        datasets/CUB_200_2011/CUB_200_2011/images/...
+        datasets/CUB_200_2011/CUB_200_2011/images.txt
+        datasets/CUB_200_2011/CUB_200_2011/image_class_labels.txt
+        datasets/CUB_200_2011/CUB_200_2011/train_test_split.txt
+        datasets/CUB_200_2011/CUB_200_2011/classes.txt
+        datasets/CUB_200_2011/CUB_200_2011/attributes/image_attribute_labels.txt
+
+    Ground-truth concept labels are a class-level vote over the (noisy) per-image
+    attribute annotations: every image of a class is assigned that class's vote
+    outcome, not its own (noisy) per-image annotation. Unlike Koh et al. 2020's
+    plain per-attribute >=0.5 threshold, the vote is taken PER ONE-HOT GROUP (e.g.
+    "has_bill_shape::*") via argmax over the group's vote shares, ties broken
+    uniformly at random -- see _one_hot_vote_per_group's docstring for why a plain
+    per-attribute threshold is not one-hot in general (0/200 CUB classes were,
+    empirically) and why filtering to a fixed attribute subset first (as Koh et
+    al.'s 112-attribute list does) was tried and rejected (fabricates the wrong
+    winner in 60.8% of class-groups).
+    """
+
     image_paths: list[str]  # absolute paths, indexed like everything else below
     labels: np.ndarray  # (N,) int, 0-indexed class id
     split_is_train: np.ndarray  # (N,) bool
