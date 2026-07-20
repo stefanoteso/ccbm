@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import csv
 import pickle
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable
 
@@ -112,6 +113,18 @@ def fit_layer(
     )
 
 
+def _fit_and_eval(
+    kind: str, lam: float, C_tr: np.ndarray, y_tr: np.ndarray, C_te: np.ndarray,
+    y_te: np.ndarray, args: argparse.Namespace,
+) -> tuple[float, float]:
+    """Module-level (not a closure) so it's picklable for ProcessPoolExecutor
+    -- used by _pick_lam to fit every anchor-search candidate in parallel."""
+    W, b = fit_layer(kind, lam, C_tr, y_tr, args)
+    f1 = label_f1(y_te, np.argmax(C_te @ W.T + b, axis=1))
+    support = float(np.mean(np.sum(W != 0, axis=1)))
+    return f1, support
+
+
 def pick_sparsity_anchors(
     scanned: list[tuple[float, float, float]],
     dense_f1: float,
@@ -175,12 +188,18 @@ def _pick_lam(
     args: argparse.Namespace,
 ) -> tuple[list[float], list[float]]:
     """Auto-pick the Lasso/group-lasso lambda grid via an F1-degradation
-    anchor search (find_sparsity_anchors above), run inline against the
+    anchor search (pick_sparsity_anchors above), run inline against the
     CURRENT training setup -- so the grid can't silently go stale relative
     to upstream training-detail changes (features, probe, dataset
     revisions). Only scans whichever of --lasso-lam/--group-lasso-lam wasn't
     given explicitly (an explicit value is always respected as-is);
-    group-lasso is never auto-scanned on a dataset with no attribute groups."""
+    group-lasso is never auto-scanned on a dataset with no attribute groups.
+
+    Every candidate (dense baseline + full Lasso grid + full group-lasso
+    grid) is independent of every other, so they're all dispatched to a
+    shared process pool at once (args.workers processes) rather than fit
+    one at a time -- each fit is single-threaded sklearn/FISTA, so a
+    sequential scan leaves the rest of a many-core machine idle."""
     need_lasso = args.lasso_lam is None
     need_glasso = args.group_lasso_lam is None and bool(groups)
     lasso_lam = args.lasso_lam
@@ -188,27 +207,34 @@ def _pick_lam(
     if not (need_lasso or need_glasso):
         return lasso_lam, glasso_lam
 
-    W_dense, b_dense = fit_layer("dense", 1.0, C_tr, y_tr, args)
-    dense_f1 = label_f1(y_te, np.argmax(C_te @ W_dense.T + b_dense, axis=1))
+    jobs: list[tuple[str, float]] = [("dense", 1.0)]
+    if need_lasso:
+        jobs += [("l1", lam) for lam in LASSO_SCAN_GRID]
+    if need_glasso:
+        jobs += [("grouplasso", lam) for lam in GLASSO_SCAN_GRID]
+
+    print(f"  auto-anchor search: fitting {len(jobs)} candidates across "
+          f"up to {args.workers} worker processes...", flush=True)
+    results: dict[tuple[str, float], tuple[float, float]] = {}
+    with ProcessPoolExecutor(max_workers=min(args.workers, len(jobs))) as ex:
+        futs = {
+            ex.submit(_fit_and_eval, kind, lam, C_tr, y_tr, C_te, y_te, args): (kind, lam)
+            for kind, lam in jobs
+        }
+        for fut in as_completed(futs):
+            results[futs[fut]] = fut.result()
+
+    dense_f1 = results[("dense", 1.0)][0]
     print(f"  auto-anchor search: dense F1={dense_f1:.4f}", flush=True)
 
-    def eval_at(kind: str):
-        def _eval(lam: float) -> tuple[float, float]:
-            W, b = fit_layer(kind, lam, C_tr, y_tr, args)
-            f1 = label_f1(y_te, np.argmax(C_te @ W.T + b, axis=1))
-            support = float(np.mean(np.sum(W != 0, axis=1)))
-            return f1, support
-
-        return _eval
-
     if need_lasso:
-        anchors = find_sparsity_anchors(eval_at("l1"), LASSO_SCAN_GRID, dense_f1)
+        scanned = [(lam, *results[("l1", lam)]) for lam in LASSO_SCAN_GRID]
+        anchors = pick_sparsity_anchors(scanned, dense_f1)
         lasso_lam = [lam for lam, _, _ in anchors]
         print(f"  auto-picked Lasso lambda anchors: {lasso_lam}", flush=True)
     if need_glasso:
-        anchors = find_sparsity_anchors(
-            eval_at("grouplasso"), GLASSO_SCAN_GRID, dense_f1
-        )
+        scanned = [(lam, *results[("grouplasso", lam)]) for lam in GLASSO_SCAN_GRID]
+        anchors = pick_sparsity_anchors(scanned, dense_f1)
         glasso_lam = [lam for lam, _, _ in anchors]
         print(f"  auto-picked group-lasso lambda anchors: {glasso_lam}", flush=True)
 
@@ -483,6 +509,14 @@ def main() -> None:
         "--refit",
         action="store_true",
         help="ignore cached probe/models and refit from scratch",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=10,
+        help="worker processes for the auto anchor search (_pick_lam) -- each candidate "
+        "lambda's fit is single-threaded, so this is the knob for using a many-core "
+        "machine; irrelevant when --lasso-lam/--group-lasso-lam are both given explicitly.",
     )
     args = parser.parse_args()
 
