@@ -1,19 +1,20 @@
 """Concept probe and inference layer, both linear and fit with sklearn on
 frozen (cached) backbone features. No deep-learning framework needed here.
 
-Concept representation is deliberately NOT uniform, to stay coherent with
-ccbm.oracle's certificate (a box on ungrouped concepts, a probability simplex
-on each one-hot group):
-  - ungrouped concepts are logits (pre-sigmoid activations), matching the
-    paper's default convention -- box constraints act directly on these;
+Concept representation is uniform: every concept is a probability in [0, 1],
+matching ccbm.oracle's certificate (a box on ungrouped concepts, a
+probability simplex on each one-hot group):
+  - ungrouped concepts are sigmoid(logit) -- an independent probability per
+    concept, box-constrained to [0, 1];
   - each one-hot group (e.g. CUB's "has_bill_shape::*") is fit as a single
     multinomial (softmax) classifier over the group's members, so its
     predicted values are probabilities that sum to 1 across the group by
     construction -- consistent with the oracle's simplex constraint on the
-    *same* quantity for both observed and counterfactual values. Fitting each
-    grouped concept as an independent sigmoid (as if it were a free logit)
-    would make the observed c and the simplex-constrained counterfactual c'
-    live in incompatible spaces.
+    *same* quantity for both observed and counterfactual values.
+Both representations are bounded and match what the observed c and the
+counterfactual c' are constrained to, so the inference layer W is trained
+and queried on the same probability-valued features throughout, rather than
+a mix of raw logits (ungrouped) and probabilities (grouped).
 """
 
 from __future__ import annotations
@@ -35,13 +36,16 @@ class ConceptProbe:
     group_classifiers: list[LogisticRegression | None] = field(default_factory=list)
 
     def logits(self, Z: np.ndarray) -> np.ndarray:
-        """Returns (k,) for a single instance or (N, k) for a batch: logits at
-        ungrouped indices, softmax probabilities (summing to 1 within each
-        group) at grouped indices."""
+        """Returns (k,) for a single instance or (N, k) for a batch: sigmoid
+        probabilities at ungrouped indices, softmax probabilities (summing to
+        1 within each group) at grouped indices. Name kept for backward
+        compatibility (callers/tests refer to it throughout); it has returned
+        probabilities, not raw logits, since both branches were unified."""
         Z2d = Z[None, :] if Z.ndim == 1 else Z
         out = np.zeros((Z2d.shape[0], self.k), dtype=np.float64)
         if self.ungrouped_idx.size:
-            out[:, self.ungrouped_idx] = Z2d @ self.W_ungrouped.T + self.b_ungrouped
+            affine = Z2d @ self.W_ungrouped.T + self.b_ungrouped
+            out[:, self.ungrouped_idx] = 1.0 / (1.0 + np.exp(-affine))
         for group_idx, clf in zip(self.groups, self.group_classifiers):
             if clf is None:
                 # degenerate single-member "group": always fully active.
@@ -54,12 +58,12 @@ class ConceptProbe:
         return out[0] if Z.ndim == 1 else out
 
     def hard_labels(self, Z: np.ndarray) -> np.ndarray:
-        """(N, k) binary array for F1 evaluation: logit > 0 for ungrouped
-        concepts, argmax-is-1-rest-0 within each group."""
+        """(N, k) binary array for F1 evaluation: probability > 0.5 for
+        ungrouped concepts, argmax-is-1-rest-0 within each group."""
         c = self.logits(Z)
         hard = np.zeros_like(c)
         if self.ungrouped_idx.size:
-            hard[:, self.ungrouped_idx] = (c[:, self.ungrouped_idx] > 0).astype(float)
+            hard[:, self.ungrouped_idx] = (c[:, self.ungrouped_idx] > 0.5).astype(float)
         for group_idx in self.groups:
             winner = group_idx[np.argmax(c[:, group_idx], axis=1)]
             hard[np.arange(c.shape[0]), winner] = 1.0

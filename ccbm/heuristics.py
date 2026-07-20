@@ -2,13 +2,10 @@
 
 Each returns the set of the k selected concept indices for one instance.
 
-CAVEAT (flagged by code review): these rank concepts by raw value of `c`,
-which is fine while all concepts share one scale (e.g. CUB, where every
-concept is grouped and hence a [0,1] probability -- see
-ccbm.model.ConceptProbe). If a future adapter mixes ungrouped logit-scale
-concepts with grouped [0,1]-probability concepts, ranking them against each
-other by raw magnitude is not meaningful; a scale-aware ranking (e.g.
-sigmoid the logits first) would be needed then.
+These rank concepts by raw value of `c`, which is meaningful because every
+concept -- grouped or not -- is a [0, 1] probability (ccbm.model.ConceptProbe):
+grouped concepts via softmax, ungrouped ones via sigmoid. No mixed-scale
+ranking caveat applies.
 """
 
 from __future__ import annotations
