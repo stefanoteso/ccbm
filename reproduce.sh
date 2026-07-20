@@ -8,10 +8,10 @@
 #   Table 3 (real-backbone k*)        -- results/kstar_sweep_backbone.csv
 #
 # The per-dataset --lasso-lam / --group-lasso-lam values below are the
-# F1-anchored sparsity levels the paper reports (originally picked with
-# find_anchors.py, which is a manual grid-selection tool and is NOT part of
-# this reproduction -- its output is baked into the flags here). Both flags
-# share the same "larger lambda = sparser" convention.
+# F1-anchored sparsity levels the paper reports, pinned explicitly here for a
+# faithful reproduction rather than left to train.py's own auto anchor search
+# (which would re-derive a similar but not necessarily identical grid). Both
+# flags share the same "larger lambda = sparser" convention.
 #
 # Heavy compute is capped at 10 of 12 cores (taskset -c 0-9). CLIP feature
 # extraction is skipped when the .npz already exists (it is deterministic and,

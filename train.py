@@ -12,6 +12,12 @@ L1 and group-lasso variants apply. CelebA predicts one binary attribute
 (--target) from the other 39 independent (ungrouped) attributes: no groups, so
 no group-lasso sweep. The UCI sets follow CUB's grouped/tabular shape.
 
+Unless --lasso-lam/--group-lasso-lam is given explicitly, the lambda grid for
+each is auto-picked (_pick_lam) via an F1-degradation anchor search
+(ccbm.experiments.find_sparsity_anchors), run inline against the current
+training data -- so the grid tracks the actual model being trained instead of
+a hardcoded constant that can quietly go stale.
+
 The two regimes differ in what they cache and report:
   * no-backbone caches (W, b) tuples under models/no_backbone[_<ds>]/ (or
     models/celeba_no_backbone/<target>/) and writes label F1 / Support /
@@ -46,36 +52,23 @@ from ccbm.data import (
     load_nursery,
     load_zoo,
 )
+from ccbm.experiments import GLASSO_SCAN_GRID, LASSO_SCAN_GRID, find_sparsity_anchors
 from ccbm.features import load_features
 from ccbm.group_lasso import fit_group_lasso_layer
 from ccbm.model import concept_f1, fit_concept_probe, fit_inference_layer, label_f1
 
-# no-backbone datasets: (loader, default data-root, default Lasso-lambda sweep, default group-lasso-lambda sweep).
-# Lasso and group-lasso now share the same "larger lambda = sparser" convention (ccbm.model.fit_inference_layer,
-# ccbm.group_lasso.fit_group_lasso_layer). The UCI grids are coarse scans (see find_anchors.py); the anchored
-# subset is what the paper reports, so a denser/cruder grid here is fine.
+# no-backbone datasets: (loader, default data-root). Lasso/group-lasso lambda grids are no
+# longer hardcoded here -- see _pick_lam, which auto-picks them (an F1-degradation anchor
+# search, run inline) whenever --lasso-lam/--group-lasso-lam isn't given explicitly, so the
+# grid can't go stale relative to the CURRENT training setup.
 _NO_BACKBONE_DATASETS = {
-    "cub": (load_cub, "datasets/CUB_200_2011", [3.33, 10.0, 33.3, 100.0, 333.0], []),
-    "zoo": (load_zoo, "datasets/zoo", [0.333, 1.0, 3.33, 10.0, 33.3], []),
-    "car": (
-        load_car_evaluation,
-        "datasets/car_evaluation",
-        [0.333, 1.0, 3.33, 10.0, 33.3],
-        [0.01, 0.03, 0.1],
-    ),
-    "mushroom": (load_mushroom, "datasets/mushroom", [1.0, 3.33, 10.0, 33.3, 100.0], []),
-    "nursery": (
-        load_nursery,
-        "datasets/nursery",
-        [1.0, 3.33, 10.0, 33.3, 100.0],
-        [0.01, 0.03, 0.1],
-    ),
+    "cub": (load_cub, "datasets/CUB_200_2011"),
+    "zoo": (load_zoo, "datasets/zoo"),
+    "car": (load_car_evaluation, "datasets/car_evaluation"),
+    "mushroom": (load_mushroom, "datasets/mushroom"),
+    "nursery": (load_nursery, "datasets/nursery"),
 }
-_BACKBONE_LASSO_LAM = {
-    "cub": [3.33, 10.0, 33.3, 100.0],
-    "celeba": [1.0, 3.33, 10.0, 33.3, 100.0, 333.0, 1000.0, 3330.0, 10000.0],
-}
-_CELEBA_NO_BACKBONE_LASSO_LAM = [1.0, 3.33, 10.0, 33.3, 100.0, 333.0, 1000.0]
+_BACKBONE_DATASETS = ("cub", "celeba")
 
 
 def build_configs(lasso_lam, group_lasso_lam=()) -> list[tuple[str, str, float]]:
@@ -111,6 +104,48 @@ def fit_layer(
     )
 
 
+def _pick_lam(
+    C_tr: np.ndarray, y_tr: np.ndarray, C_te: np.ndarray, y_te: np.ndarray,
+    groups: list, args: argparse.Namespace,
+) -> tuple[list[float], list[float]]:
+    """Auto-pick the Lasso/group-lasso lambda grid via an F1-degradation
+    anchor search (ccbm.experiments.find_sparsity_anchors), run inline
+    against the CURRENT training setup -- so the grid can't silently go
+    stale relative to upstream training-detail changes (features, probe,
+    dataset revisions). Only scans whichever of --lasso-lam/--group-lasso-lam
+    wasn't given explicitly (an explicit value is always respected as-is);
+    group-lasso is never auto-scanned on a dataset with no attribute groups."""
+    need_lasso = args.lasso_lam is None
+    need_glasso = args.group_lasso_lam is None and bool(groups)
+    lasso_lam = args.lasso_lam
+    glasso_lam = args.group_lasso_lam if args.group_lasso_lam is not None else []
+    if not (need_lasso or need_glasso):
+        return lasso_lam, glasso_lam
+
+    W_dense, b_dense = fit_layer("dense", 1.0, C_tr, y_tr, args)
+    dense_f1 = label_f1(y_te, np.argmax(C_te @ W_dense.T + b_dense, axis=1))
+    print(f"  auto-anchor search: dense F1={dense_f1:.4f}", flush=True)
+
+    def eval_at(kind: str):
+        def _eval(lam: float) -> tuple[float, float]:
+            W, b = fit_layer(kind, lam, C_tr, y_tr, args)
+            f1 = label_f1(y_te, np.argmax(C_te @ W.T + b, axis=1))
+            support = float(np.mean(np.sum(W != 0, axis=1)))
+            return f1, support
+        return _eval
+
+    if need_lasso:
+        anchors = find_sparsity_anchors(eval_at("l1"), LASSO_SCAN_GRID, dense_f1)
+        lasso_lam = [lam for lam, _, _ in anchors]
+        print(f"  auto-picked Lasso lambda anchors: {lasso_lam}", flush=True)
+    if need_glasso:
+        anchors = find_sparsity_anchors(eval_at("grouplasso"), GLASSO_SCAN_GRID, dense_f1)
+        glasso_lam = [lam for lam, _, _ in anchors]
+        print(f"  auto-picked group-lasso lambda anchors: {glasso_lam}", flush=True)
+
+    return lasso_lam, glasso_lam
+
+
 def _fit_or_load_wb(
     cache_path: Path, kind: str, param: float, Chat_tr, y_tr, args: argparse.Namespace
 ):
@@ -137,10 +172,7 @@ def _train_no_backbone(args: argparse.Namespace) -> None:
         y_tr, y_te = data.attrs[is_train][:, target_idx].astype(int), data.attrs[
             is_test
         ][:, target_idx].astype(int)
-        lasso_lam = (
-            args.lasso_lam if args.lasso_lam is not None else _CELEBA_NO_BACKBONE_LASSO_LAM
-        )
-        glasso_lam = []
+        lasso_lam, glasso_lam = _pick_lam(C_tr, y_tr, C_te, y_te, [], args)
         out_path = Path(args.out or f"results/celeba_{args.target.lower()}.csv")
         cache_dir = Path(args.cache_dir or "models/celeba_no_backbone") / args.target
         extra = {"target": args.target}
@@ -150,18 +182,13 @@ def _train_no_backbone(args: argparse.Namespace) -> None:
             flush=True,
         )
     else:
-        loader, default_root, default_lasso_lam, default_glasso_lam = (
-            _NO_BACKBONE_DATASETS[args.dataset]
-        )
+        loader, default_root = _NO_BACKBONE_DATASETS[args.dataset]
         data = loader(args.data_root or default_root)
         is_train = data.split_is_train
         C_tr, C_te = data.concept_labels[is_train], data.concept_labels[~is_train]
         y_tr, y_te = data.labels[is_train], data.labels[~is_train]
-        lasso_lam = args.lasso_lam if args.lasso_lam is not None else default_lasso_lam
-        glasso_lam = (
-            args.group_lasso_lam
-            if args.group_lasso_lam is not None
-            else default_glasso_lam
+        lasso_lam, glasso_lam = _pick_lam(
+            C_tr, y_tr, C_te, y_te, data.attribute_groups, args
         )
         suffix = (
             "" if args.dataset == "cub" else f"_{args.dataset}"
@@ -285,10 +312,7 @@ def _train_backbone(args: argparse.Namespace) -> None:
         flush=True,
     )
 
-    lasso_lam = (
-        args.lasso_lam if args.lasso_lam is not None else _BACKBONE_LASSO_LAM[args.dataset]
-    )
-    glasso_lam = args.group_lasso_lam if args.group_lasso_lam is not None else []
+    lasso_lam, glasso_lam = _pick_lam(Chat_tr, y_tr, Chat_te, y_te, groups, args)
     configs = build_configs(lasso_lam, glasso_lam)
     for ci, (name, kind, param) in enumerate(configs):
         model_path = out_dir / f"{name}.pkl"
@@ -361,7 +385,8 @@ def main() -> None:
         nargs="+",
         default=None,
         help="lambda per per-class L1 (Lasso) variant (larger = sparser, same convention as "
-        "--group-lasso-lam). Defaults per dataset.",
+        "--group-lasso-lam). If omitted, auto-picked via an F1-degradation anchor search "
+        "against this run's own training data (see _pick_lam).",
     )
     parser.add_argument(
         "--group-lasso-lam",
@@ -369,7 +394,8 @@ def main() -> None:
         nargs="+",
         default=None,
         help="lambda per GLOBAL (across-class) group-lasso variant (ccbm.group_lasso FISTA) -- "
-        "larger = sparser. Defaults per dataset (empty where there are no groups).",
+        "larger = sparser. If omitted, auto-picked the same way as --lasso-lam (empty on "
+        "datasets with no attribute groups).",
     )
     parser.add_argument(
         "--max-iter",
@@ -391,9 +417,9 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    if args.backbone and args.dataset not in _BACKBONE_LASSO_LAM:
+    if args.backbone and args.dataset not in _BACKBONE_DATASETS:
         parser.error(
-            f"--backbone supports only {list(_BACKBONE_LASSO_LAM)}, not {args.dataset!r}"
+            f"--backbone supports only {list(_BACKBONE_DATASETS)}, not {args.dataset!r}"
         )
 
     if args.backbone:

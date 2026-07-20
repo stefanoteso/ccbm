@@ -1,5 +1,5 @@
 """Shared helpers for the k*/grow_shrink experiment driver (sweep.py) and for
-the Support/Footprint anchor search used by train.py/find_anchors.py."""
+the Support/Footprint anchor search used by train.py."""
 
 from __future__ import annotations
 
@@ -11,6 +11,14 @@ from ccbm.heuristics import topk_activation, topk_product, topk_weight
 from ccbm.oracle import grow_shrink, oracle
 
 _INF = np.inf
+
+# Coarse log-grids for the Lasso/group-lasso F1-degradation anchor search
+# (pick_sparsity_anchors/find_sparsity_anchors below), used by train.py's
+# _pick_lam whenever --lasso-lam/--group-lasso-lam isn't given explicitly, so
+# the anchors track the current training setup instead of a hand-picked grid
+# that can go stale.
+LASSO_SCAN_GRID = [0.333, 1.0, 3.33, 10.0, 33.3, 100.0, 333.0, 1000.0]
+GLASSO_SCAN_GRID = [0.001, 0.003, 0.01, 0.02, 0.03, 0.05, 0.1, 0.2]
 
 
 def load_test_features_and_labels(
@@ -88,8 +96,8 @@ def find_sparsity_anchors(
 ) -> list[tuple[float, float, float]]:
     """Convenience wrapper: scans `param_grid` by calling `fit_and_eval` once
     per point, then delegates to pick_sparsity_anchors. If you also want to
-    print/inspect the raw scan (as find_anchors.py does), scan once yourself
-    and call pick_sparsity_anchors directly instead -- calling this after an
+    print/inspect the raw scan, scan once yourself and call
+    pick_sparsity_anchors directly instead -- calling this after an
     already-printed scan would redundantly re-fit every point."""
     scanned = [(p, *fit_and_eval(p)) for p in param_grid]
     return pick_sparsity_anchors(scanned, dense_f1, targets, collapse_frac)
