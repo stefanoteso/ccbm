@@ -50,38 +50,39 @@ from ccbm.features import load_features
 from ccbm.group_lasso import fit_group_lasso_layer
 from ccbm.model import concept_f1, fit_concept_probe, fit_inference_layer, label_f1
 
-# no-backbone datasets: (loader, default data-root, default sparse-C sweep, default group-lasso-lambda sweep).
-# The UCI sparse-C/group-lasso-lam grids are coarse scans (see find_anchors.py); the anchored subset is
-# what the paper reports, so a denser/cruder grid here is fine.
+# no-backbone datasets: (loader, default data-root, default Lasso-lambda sweep, default group-lasso-lambda sweep).
+# Lasso and group-lasso now share the same "larger lambda = sparser" convention (ccbm.model.fit_inference_layer,
+# ccbm.group_lasso.fit_group_lasso_layer). The UCI grids are coarse scans (see find_anchors.py); the anchored
+# subset is what the paper reports, so a denser/cruder grid here is fine.
 _NO_BACKBONE_DATASETS = {
-    "cub": (load_cub, "datasets/CUB_200_2011", [0.003, 0.01, 0.03, 0.1, 0.3], []),
-    "zoo": (load_zoo, "datasets/zoo", [3.0, 1.0, 0.3, 0.1, 0.03], []),
+    "cub": (load_cub, "datasets/CUB_200_2011", [3.33, 10.0, 33.3, 100.0, 333.0], []),
+    "zoo": (load_zoo, "datasets/zoo", [0.333, 1.0, 3.33, 10.0, 33.3], []),
     "car": (
         load_car_evaluation,
         "datasets/car_evaluation",
-        [3.0, 1.0, 0.3, 0.1, 0.03],
+        [0.333, 1.0, 3.33, 10.0, 33.3],
         [0.01, 0.03, 0.1],
     ),
-    "mushroom": (load_mushroom, "datasets/mushroom", [1.0, 0.3, 0.1, 0.03, 0.01], []),
+    "mushroom": (load_mushroom, "datasets/mushroom", [1.0, 3.33, 10.0, 33.3, 100.0], []),
     "nursery": (
         load_nursery,
         "datasets/nursery",
-        [1.0, 0.3, 0.1, 0.03, 0.01],
+        [1.0, 3.33, 10.0, 33.3, 100.0],
         [0.01, 0.03, 0.1],
     ),
 }
-_BACKBONE_SPARSE_C = {
-    "cub": [0.01, 0.03, 0.1, 0.3],
-    "celeba": [0.0001, 0.0003, 0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0],
+_BACKBONE_LASSO_LAM = {
+    "cub": [3.33, 10.0, 33.3, 100.0],
+    "celeba": [1.0, 3.33, 10.0, 33.3, 100.0, 333.0, 1000.0, 3330.0, 10000.0],
 }
-_CELEBA_NO_BACKBONE_SPARSE_C = [0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0]
+_CELEBA_NO_BACKBONE_LASSO_LAM = [1.0, 3.33, 10.0, 33.3, 100.0, 333.0, 1000.0]
 
 
-def build_configs(sparse_c, group_lasso_lam=()) -> list[tuple[str, str, float]]:
+def build_configs(lasso_lam, group_lasso_lam=()) -> list[tuple[str, str, float]]:
     """The shared (name, kind, param) sweep: always dense, then per-class L1,
     then (optionally) FISTA group-lasso."""
     configs: list[tuple[str, str, float]] = [("dense", "dense", 1.0)]
-    configs += [(f"sparse_C{c}", "l1", c) for c in sparse_c]
+    configs += [(f"lasso_lam{lam}", "l1", lam) for lam in lasso_lam]
     configs += [(f"grouplasso_lam{lam}", "grouplasso", lam) for lam in group_lasso_lam]
     return configs
 
@@ -104,7 +105,7 @@ def fit_layer(
         Chat_tr,
         y_tr,
         sparse=(kind == "l1"),
-        C=param,
+        lam=param,
         max_iter=max_iter,
         verbose=args.backbone,
     )
@@ -136,8 +137,8 @@ def _train_no_backbone(args: argparse.Namespace) -> None:
         y_tr, y_te = data.attrs[is_train][:, target_idx].astype(int), data.attrs[
             is_test
         ][:, target_idx].astype(int)
-        sparse_c = (
-            args.sparse_c if args.sparse_c is not None else _CELEBA_NO_BACKBONE_SPARSE_C
+        lasso_lam = (
+            args.lasso_lam if args.lasso_lam is not None else _CELEBA_NO_BACKBONE_LASSO_LAM
         )
         glasso_lam = []
         out_path = Path(args.out or f"results/celeba_{args.target.lower()}.csv")
@@ -149,14 +150,14 @@ def _train_no_backbone(args: argparse.Namespace) -> None:
             flush=True,
         )
     else:
-        loader, default_root, default_sparse_c, default_glasso_lam = (
+        loader, default_root, default_lasso_lam, default_glasso_lam = (
             _NO_BACKBONE_DATASETS[args.dataset]
         )
         data = loader(args.data_root or default_root)
         is_train = data.split_is_train
         C_tr, C_te = data.concept_labels[is_train], data.concept_labels[~is_train]
         y_tr, y_te = data.labels[is_train], data.labels[~is_train]
-        sparse_c = args.sparse_c if args.sparse_c is not None else default_sparse_c
+        lasso_lam = args.lasso_lam if args.lasso_lam is not None else default_lasso_lam
         glasso_lam = (
             args.group_lasso_lam
             if args.group_lasso_lam is not None
@@ -174,7 +175,7 @@ def _train_no_backbone(args: argparse.Namespace) -> None:
             flush=True,
         )
 
-    configs = build_configs(sparse_c, glasso_lam)
+    configs = build_configs(lasso_lam, glasso_lam)
     fieldnames = list(extra) + [
         "sparsity",
         "label_f1",
@@ -284,11 +285,11 @@ def _train_backbone(args: argparse.Namespace) -> None:
         flush=True,
     )
 
-    sparse_c = (
-        args.sparse_c if args.sparse_c is not None else _BACKBONE_SPARSE_C[args.dataset]
+    lasso_lam = (
+        args.lasso_lam if args.lasso_lam is not None else _BACKBONE_LASSO_LAM[args.dataset]
     )
     glasso_lam = args.group_lasso_lam if args.group_lasso_lam is not None else []
-    configs = build_configs(sparse_c, glasso_lam)
+    configs = build_configs(lasso_lam, glasso_lam)
     for ci, (name, kind, param) in enumerate(configs):
         model_path = out_dir / f"{name}.pkl"
         if model_path.exists() and not args.refit:
@@ -355,11 +356,12 @@ def main() -> None:
         "--cache-dir", default=None, help="no-backbone only: (W, b) cache dir"
     )
     parser.add_argument(
-        "--sparse-c",
+        "--lasso-lam",
         type=float,
         nargs="+",
         default=None,
-        help="Inverse L1 strength per per-class L1 variant (smaller = sparser). Defaults per dataset.",
+        help="lambda per per-class L1 (Lasso) variant (larger = sparser, same convention as "
+        "--group-lasso-lam). Defaults per dataset.",
     )
     parser.add_argument(
         "--group-lasso-lam",
@@ -389,9 +391,9 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    if args.backbone and args.dataset not in _BACKBONE_SPARSE_C:
+    if args.backbone and args.dataset not in _BACKBONE_LASSO_LAM:
         parser.error(
-            f"--backbone supports only {list(_BACKBONE_SPARSE_C)}, not {args.dataset!r}"
+            f"--backbone supports only {list(_BACKBONE_LASSO_LAM)}, not {args.dataset!r}"
         )
 
     if args.backbone:

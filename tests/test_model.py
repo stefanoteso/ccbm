@@ -45,7 +45,7 @@ def test_inference_layer_dense_vs_sparse():
     # accuracy benchmark).
     assert label_f1(y[split:], y_hat) > 0.4
 
-    W_sparse, b_sparse = fit_inference_layer(Chat_tr, y[:split], sparse=True, C=0.05)
+    W_sparse, b_sparse = fit_inference_layer(Chat_tr, y[:split], sparse=True, lam=20.0)
     assert W_sparse.shape == (4, 6)
     # A strong L1 penalty must produce genuine EXACT zeros. Asserting a
     # strictly-positive exact-zero count (not just ">= dense") is deliberate:

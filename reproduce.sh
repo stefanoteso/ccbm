@@ -7,10 +7,11 @@
 #                                        + results/q1_no_backbone*.csv / celeba_male.csv
 #   Table 3 (real-backbone k*)        -- results/kstar_sweep_backbone.csv
 #
-# The per-dataset --sparse-c / --group-lasso-lam values below are the
+# The per-dataset --lasso-lam / --group-lasso-lam values below are the
 # F1-anchored sparsity levels the paper reports (originally picked with
 # find_anchors.py, which is a manual grid-selection tool and is NOT part of
-# this reproduction -- its output is baked into the flags here).
+# this reproduction -- its output is baked into the flags here). Both flags
+# share the same "larger lambda = sparser" convention.
 #
 # Heavy compute is capped at 10 of 12 cores (taskset -c 0-9). CLIP feature
 # extraction is skipped when the .npz already exists (it is deterministic and,
@@ -66,24 +67,24 @@ ACCEL="cpu"                       # or gpu; must match DEVICE (see pyproject.tom
 # --- Phase 2: no-backbone inference layers (Table 2 Support/Footprint + models)
 echo "### Phase 2: no-backbone inference layers ###"
 $TASKSET uv run python train.py $REFIT --dataset cub \
-    --sparse-c 1.0 0.1 --group-lasso-lam 0.001 0.003 0.01 0.02 0.03
+    --lasso-lam 1.0 10.0 --group-lasso-lam 0.001 0.003 0.01 0.02 0.03
 $TASKSET uv run python train.py $REFIT --dataset zoo \
-    --sparse-c 3.0 1.0 0.3 0.1 0.03
+    --lasso-lam 0.333 1.0 3.33 10.0 33.3
 $TASKSET uv run python train.py $REFIT --dataset car \
-    --sparse-c 0.1 0.03 --group-lasso-lam 0.01 0.03 0.05
+    --lasso-lam 10.0 33.3 --group-lasso-lam 0.01 0.03 0.05
 $TASKSET uv run python train.py $REFIT --dataset mushroom \
-    --sparse-c 0.03 0.01 0.003 0.001 --group-lasso-lam 0.01 0.05 0.1 0.2
+    --lasso-lam 33.3 100.0 333.0 1000.0 --group-lasso-lam 0.01 0.05 0.1 0.2
 $TASKSET uv run python train.py $REFIT --dataset nursery \
-    --sparse-c 3.0 0.1 0.003 --group-lasso-lam 0.001 0.03
+    --lasso-lam 0.333 10.0 333.0 --group-lasso-lam 0.001 0.03
 $TASKSET uv run python train.py $REFIT --dataset celeba --target Male \
-    --sparse-c 0.0001 0.0003 0.001 0.003 0.01 0.03 0.1 1.0
+    --lasso-lam 10000.0 3330.0 1000.0 333.0 100.0 33.3 10.0 1.0
 
 # --- Phase 3: real-backbone concept probe + inference layers (Table 3 models) -
 echo "### Phase 3: real-backbone concept probe + inference layers ###"
 $TASKSET uv run python train.py $REFIT --backbone --dataset cub \
-    --sparse-c 0.1 0.15 0.2 0.3 0.4 0.7 1.0 --group-lasso-lam 0.001 0.003 0.01 0.02
+    --lasso-lam 10.0 6.67 5.0 3.33 2.5 1.43 1.0 --group-lasso-lam 0.001 0.003 0.01 0.02
 $TASKSET uv run python train.py $REFIT --backbone --dataset celeba --target Male \
-    --sparse-c 0.0001 0.0003 0.001 0.003 0.01 0.03 0.1 0.3 1.0
+    --lasso-lam 10000.0 3330.0 1000.0 333.0 100.0 33.3 10.0 3.33 1.0
 
 # --- Phase 4: k*/grow-shrink sweeps (Table 2 + Table 3 k* columns) -----------
 echo "### Phase 4: k*/grow-shrink sweeps ###"

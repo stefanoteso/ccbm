@@ -148,7 +148,7 @@ def fit_inference_layer(
     C_train: np.ndarray,
     y_train: np.ndarray,
     sparse: bool = False,
-    C: float = 1.0,
+    lam: float = 1.0,
     max_iter: int = 2000,
     verbose: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -156,9 +156,15 @@ def fit_inference_layer(
     activations (logits for ungrouped concepts, probabilities for grouped
     ones) -> class.
 
+    `lam` is the regularization STRENGTH (larger = sparser), matching
+    ccbm.group_lasso's convention -- the inverse of sklearn's own `C`
+    (C = 1/lam is passed to LogisticRegression internally), so Lasso and
+    group-lasso sparsity are dialed the same direction with the same unit.
+
     Returns (W, b) with W of shape (m, k), b of shape (m,), matching the
     ccbm.certify / ccbm.oracle convention.
     """
+    C = 1.0 / lam
     if sparse:
         # l1_ratio=1.0 (with the deprecated `penalty` argument left unset) is
         # the canonical way to request pure L1 on sklearn >= 1.8, where
@@ -169,8 +175,8 @@ def fit_inference_layer(
         # penalty="elasticnet", so this call would silently fit L2 (dense) and
         # invert the whole per-class-L1 sparsity story.
         # NOTE: same near-separability caveat as the dense path below applies
-        # here too once C is weak enough -- SAGA can take a very long time to
-        # hit max_iter's worth of epochs on a large multiclass problem.
+        # here too once lam is weak (near 0) -- SAGA can take a very long time
+        # to hit max_iter's worth of epochs on a large multiclass problem.
         # verbose=1 (sklearn's own per-epoch SAGA logging) makes a slow fit
         # diagnosable instead of silently hanging.
         clf = LogisticRegression(
@@ -179,10 +185,10 @@ def fit_inference_layer(
     else:
         # NOTE: ground-truth (or otherwise near-perfectly class-predictive)
         # concept labels can make classes near-linearly-separable, in which
-        # case a very weak penalty (large C) makes L-BFGS converge
-        # extremely slowly chasing an effectively unbounded optimum. Callers
-        # fitting a "dense" baseline on such data should pass a moderate C
-        # (e.g. 1-100), not a near-unregularized one.
+        # case a very weak penalty (lam near 0, i.e. large C) makes L-BFGS
+        # converge extremely slowly chasing an effectively unbounded optimum.
+        # Callers fitting a "dense" baseline on such data should pass a
+        # moderate lam (e.g. 0.01-1), not one near 0.
         clf = LogisticRegression(
             C=C, solver="lbfgs", max_iter=max_iter, verbose=int(verbose)
         )

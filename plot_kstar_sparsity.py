@@ -38,11 +38,11 @@ _DATASETS = [
         {
             "lasso": [
                 "dense",
-                "sparse_C1.0",
-                "sparse_C0.1",
-                "sparse_C0.01",
-                "sparse_C0.001",
-                "sparse_C0.0001",
+                "lasso_lam1.0",
+                "lasso_lam10.0",
+                "lasso_lam100.0",
+                "lasso_lam1000.0",
+                "lasso_lam10000.0",
             ],
         },
     ),
@@ -51,7 +51,7 @@ _DATASETS = [
         "cub",
         "results/q1_no_backbone.csv",
         {
-            "lasso": ["dense", "sparse_C1.0", "sparse_C0.1"],
+            "lasso": ["dense", "lasso_lam1.0", "lasso_lam10.0"],
             "glasso": [
                 "dense",
                 "grouplasso_lam0.001",
@@ -69,10 +69,10 @@ _DATASETS = [
         {
             "lasso": [
                 "dense",
-                "sparse_C3.0",
-                "sparse_C1.0",
-                "sparse_C0.3",
-                "sparse_C0.1",
+                "lasso_lam0.333",
+                "lasso_lam1.0",
+                "lasso_lam3.33",
+                "lasso_lam10.0",
             ],
         },
     ),
@@ -81,7 +81,7 @@ _DATASETS = [
         "car",
         "results/q1_no_backbone_car.csv",
         {
-            "lasso": ["dense", "sparse_C0.1", "sparse_C0.03"],
+            "lasso": ["dense", "lasso_lam10.0", "lasso_lam33.3"],
             "glasso": [
                 "dense",
                 "grouplasso_lam0.01",
@@ -97,10 +97,10 @@ _DATASETS = [
         {
             "lasso": [
                 "dense",
-                "sparse_C0.03",
-                "sparse_C0.01",
-                "sparse_C0.003",
-                "sparse_C0.001",
+                "lasso_lam33.3",
+                "lasso_lam100.0",
+                "lasso_lam333.0",
+                "lasso_lam1000.0",
             ],
             "glasso": [
                 "dense",
@@ -116,7 +116,7 @@ _DATASETS = [
         "nursery",
         "results/q1_no_backbone_nursery.csv",
         {
-            "lasso": ["dense", "sparse_C3.0", "sparse_C0.1", "sparse_C0.003"],
+            "lasso": ["dense", "lasso_lam0.333", "lasso_lam10.0", "lasso_lam333.0"],
             "glasso": ["dense", "grouplasso_lam0.001", "grouplasso_lam0.03"],
         },
     ),

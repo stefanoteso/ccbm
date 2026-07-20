@@ -53,8 +53,8 @@ _GROW_SHRINK_SEEDS = ("weight", "activation", "product")
 # dataset uses all of its cached configs.
 _CUB_TABLE2_CONFIGS = [
     "dense",
-    "sparse_C1.0",
-    "sparse_C0.1",
+    "lasso_lam1.0",
+    "lasso_lam10.0",
     "grouplasso_lam0.001",
     "grouplasso_lam0.003",
     "grouplasso_lam0.01",

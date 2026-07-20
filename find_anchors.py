@@ -1,9 +1,9 @@
-"""Pick Lasso-C / group-lasso-lambda values for a no-backbone dataset by F1
-degradation relative to the dense model (99%/95%/90% of dense F1, plus the
+"""Pick Lasso-lambda / group-lasso-lambda values for a no-backbone dataset by
+F1 degradation relative to the dense model (99%/95%/90% of dense F1, plus the
 last pre-collapse point), instead of an ad hoc log-grid -- see
 ccbm.experiments.find_sparsity_anchors's docstring for why.
 
-Prints the chosen anchors; pass them to train.py via --sparse-c /
+Prints the chosen anchors; pass them to train.py via --lasso-lam /
 --group-lasso-lam by hand (this script only picks the grid, it doesn't run
 the (much more expensive) group-aware certification sweep).
 
@@ -36,7 +36,7 @@ _DATASETS = {
     "nursery": (load_nursery, "datasets/nursery"),
 }
 
-_LASSO_GRID = [3.0, 1.0, 0.3, 0.1, 0.03, 0.01, 0.003, 0.001]
+_LASSO_GRID = [0.333, 1.0, 3.33, 10.0, 33.3, 100.0, 333.0, 1000.0]
 _GLASSO_GRID = [0.001, 0.003, 0.01, 0.02, 0.03, 0.05, 0.1, 0.2]
 
 
@@ -71,29 +71,29 @@ def main() -> None:
     )
 
     W_dense, b_dense = fit_inference_layer(
-        C_tr, y_tr, sparse=False, C=1.0, max_iter=args.max_iter
+        C_tr, y_tr, sparse=False, lam=1.0, max_iter=args.max_iter
     )
     dense_f1 = label_f1(y_te, np.argmax(C_te @ W_dense.T + b_dense, axis=1))
     dense_support = float(np.mean(np.sum(W_dense != 0, axis=1)))
     print(f"dense: F1={dense_f1:.4f}, support={dense_support:.1f}", flush=True)
 
-    def lasso_eval(c: float) -> tuple[float, float]:
-        W, b = fit_inference_layer(C_tr, y_tr, sparse=True, C=c, max_iter=args.max_iter)
+    def lasso_eval(lam: float) -> tuple[float, float]:
+        W, b = fit_inference_layer(C_tr, y_tr, sparse=True, lam=lam, max_iter=args.max_iter)
         f1 = label_f1(y_te, np.argmax(C_te @ W.T + b, axis=1))
         support = float(np.mean(np.sum(W != 0, axis=1)))
         return f1, support
 
     print("\n--- Lasso (per-class L1) scan ---", flush=True)
     lasso_scanned = []
-    for c in _LASSO_GRID:
-        f1, supp = lasso_eval(c)
-        lasso_scanned.append((c, f1, supp))
-        print(f"  C={c:<8g} F1={f1:.4f} support={supp:.1f}", flush=True)
+    for lam in _LASSO_GRID:
+        f1, supp = lasso_eval(lam)
+        lasso_scanned.append((lam, f1, supp))
+        print(f"  lam={lam:<8g} F1={f1:.4f} support={supp:.1f}", flush=True)
     anchors = pick_sparsity_anchors(lasso_scanned, dense_f1)
-    print(f"chosen Lasso C anchors: {[round(p, 4) for p, _, _ in anchors]}", flush=True)
+    print(f"chosen Lasso lambda anchors: {[round(p, 4) for p, _, _ in anchors]}", flush=True)
     for p, f1, supp in anchors:
         print(
-            f"  C={p:<8g} F1={f1:.4f} ({f1 / dense_f1:.1%} of dense) support={supp:.1f}",
+            f"  lam={p:<8g} F1={f1:.4f} ({f1 / dense_f1:.1%} of dense) support={supp:.1f}",
             flush=True,
         )
 
