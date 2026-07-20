@@ -1,5 +1,4 @@
-"""Shared helpers for the k*/grow_shrink experiment driver (sweep.py) and for
-the Support/Footprint anchor search used by train.py."""
+"""Shared helpers for the k*/grow_shrink experiment driver (sweep.py)."""
 
 from __future__ import annotations
 
@@ -11,14 +10,6 @@ from ccbm.heuristics import topk_activation, topk_product, topk_weight
 from ccbm.oracle import grow_shrink, oracle
 
 _INF = np.inf
-
-# Coarse log-grids for the Lasso/group-lasso F1-degradation anchor search
-# (pick_sparsity_anchors/find_sparsity_anchors below), used by train.py's
-# _pick_lam whenever --lasso-lam/--group-lasso-lam isn't given explicitly, so
-# the anchors track the current training setup instead of a hand-picked grid
-# that can go stale.
-LASSO_SCAN_GRID = [0.333, 1.0, 3.33, 10.0, 33.3, 100.0, 333.0, 1000.0]
-GLASSO_SCAN_GRID = [0.001, 0.003, 0.01, 0.02, 0.03, 0.05, 0.1, 0.2]
 
 
 def load_test_features_and_labels(
@@ -47,60 +38,6 @@ def load_test_features_and_labels(
     is_test = feat["split"] == 2
     y = feat["attrs"][:, target_idx].astype(int)
     return Z[is_test], y[is_test]
-
-
-def pick_sparsity_anchors(
-    scanned: list[tuple[float, float, float]],
-    dense_f1: float,
-    targets: tuple[float, ...] = (0.99, 0.95, 0.90),
-    collapse_frac: float = 0.5,
-) -> list[tuple[float, float, float]]:
-    """Pure selection half of find_sparsity_anchors: given an already-scanned
-    [(param, f1, support), ...] list (e.g. cached from a prior scan, so a
-    caller that also wants to print/inspect every scanned point doesn't pay
-    for each fit twice), pick anchors by F1 degradation relative to
-    `dense_f1`. See find_sparsity_anchors's docstring for the target/
-    collapse/dedup semantics -- this is the same logic, just decoupled from
-    the fitting.
-    """
-    candidates: list[tuple[float, float, float]] = []
-    for t in targets:
-        target_f1 = t * dense_f1
-        p, f1, supp = min(scanned, key=lambda row: abs(row[1] - target_f1))
-        candidates.append((p, f1, supp))
-
-    pre_collapse = [row for row in scanned if row[1] >= collapse_frac * dense_f1]
-    if pre_collapse:
-        candidates.append(
-            min(pre_collapse, key=lambda row: row[2])
-        )  # sparsest surviving point
-
-    seen_support: set[float] = set()
-    anchors = []
-    for p, f1, supp in candidates:
-        key = round(supp, 1)
-        if key in seen_support:
-            continue
-        seen_support.add(key)
-        anchors.append((p, f1, supp))
-    anchors.sort(key=lambda row: -row[2])
-    return anchors
-
-
-def find_sparsity_anchors(
-    fit_and_eval: Callable[[float], tuple[float, float]],
-    param_grid: list[float],
-    dense_f1: float,
-    targets: tuple[float, ...] = (0.99, 0.95, 0.90),
-    collapse_frac: float = 0.5,
-) -> list[tuple[float, float, float]]:
-    """Convenience wrapper: scans `param_grid` by calling `fit_and_eval` once
-    per point, then delegates to pick_sparsity_anchors. If you also want to
-    print/inspect the raw scan, scan once yourself and call
-    pick_sparsity_anchors directly instead -- calling this after an
-    already-printed scan would redundantly re-fit every point."""
-    scanned = [(p, *fit_and_eval(p)) for p in param_grid]
-    return pick_sparsity_anchors(scanned, dense_f1, targets, collapse_frac)
 
 
 def minimal_heuristic_k(

@@ -13,10 +13,10 @@ L1 and group-lasso variants apply. CelebA predicts one binary attribute
 no group-lasso sweep. The UCI sets follow CUB's grouped/tabular shape.
 
 Unless --lasso-lam/--group-lasso-lam is given explicitly, the lambda grid for
-each is auto-picked (_pick_lam) via an F1-degradation anchor search
-(ccbm.experiments.find_sparsity_anchors), run inline against the current
-training data -- so the grid tracks the actual model being trained instead of
-a hardcoded constant that can quietly go stale.
+each is auto-picked (_pick_lam) via an inline F1-degradation anchor search
+(find_sparsity_anchors below), run against the current training data -- so
+the grid tracks the actual model being trained instead of a hardcoded
+constant that can quietly go stale.
 
 The two regimes differ in what they cache and report:
   * no-backbone caches (W, b) tuples under models/no_backbone[_<ds>]/ (or
@@ -39,6 +39,7 @@ import argparse
 import csv
 import pickle
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
@@ -52,10 +53,17 @@ from ccbm.data import (
     load_nursery,
     load_zoo,
 )
-from ccbm.experiments import GLASSO_SCAN_GRID, LASSO_SCAN_GRID, find_sparsity_anchors
 from ccbm.features import load_features
 from ccbm.group_lasso import fit_group_lasso_layer
 from ccbm.model import concept_f1, fit_concept_probe, fit_inference_layer, label_f1
+
+# Coarse log-grids for the Lasso/group-lasso F1-degradation anchor search
+# (pick_sparsity_anchors/find_sparsity_anchors below), used by _pick_lam
+# whenever --lasso-lam/--group-lasso-lam isn't given explicitly, so the
+# anchors track the current training setup instead of a hand-picked grid
+# that can go stale.
+LASSO_SCAN_GRID = [0.333, 1.0, 3.33, 10.0, 33.3, 100.0, 333.0, 1000.0]
+GLASSO_SCAN_GRID = [0.001, 0.003, 0.01, 0.02, 0.03, 0.05, 0.1, 0.2]
 
 # no-backbone datasets: (loader, default data-root). Lasso/group-lasso lambda grids are no
 # longer hardcoded here -- see _pick_lam, which auto-picks them (an F1-degradation anchor
@@ -104,16 +112,74 @@ def fit_layer(
     )
 
 
+def pick_sparsity_anchors(
+    scanned: list[tuple[float, float, float]],
+    dense_f1: float,
+    targets: tuple[float, ...] = (0.99, 0.95, 0.90),
+    collapse_frac: float = 0.5,
+) -> list[tuple[float, float, float]]:
+    """Pure selection half of find_sparsity_anchors: given an already-scanned
+    [(param, f1, support), ...] list (e.g. cached from a prior scan, so a
+    caller that also wants to print/inspect every scanned point doesn't pay
+    for each fit twice), pick anchors by F1 degradation relative to
+    `dense_f1`. See find_sparsity_anchors's docstring for the target/
+    collapse/dedup semantics -- this is the same logic, just decoupled from
+    the fitting.
+    """
+    candidates: list[tuple[float, float, float]] = []
+    for t in targets:
+        target_f1 = t * dense_f1
+        p, f1, supp = min(scanned, key=lambda row: abs(row[1] - target_f1))
+        candidates.append((p, f1, supp))
+
+    pre_collapse = [row for row in scanned if row[1] >= collapse_frac * dense_f1]
+    if pre_collapse:
+        candidates.append(
+            min(pre_collapse, key=lambda row: row[2])
+        )  # sparsest surviving point
+
+    seen_support: set[float] = set()
+    anchors = []
+    for p, f1, supp in candidates:
+        key = round(supp, 1)
+        if key in seen_support:
+            continue
+        seen_support.add(key)
+        anchors.append((p, f1, supp))
+    anchors.sort(key=lambda row: -row[2])
+    return anchors
+
+
+def find_sparsity_anchors(
+    fit_and_eval: Callable[[float], tuple[float, float]],
+    param_grid: list[float],
+    dense_f1: float,
+    targets: tuple[float, ...] = (0.99, 0.95, 0.90),
+    collapse_frac: float = 0.5,
+) -> list[tuple[float, float, float]]:
+    """Convenience wrapper: scans `param_grid` by calling `fit_and_eval` once
+    per point, then delegates to pick_sparsity_anchors. If you also want to
+    print/inspect the raw scan, scan once yourself and call
+    pick_sparsity_anchors directly instead -- calling this after an
+    already-printed scan would redundantly re-fit every point."""
+    scanned = [(p, *fit_and_eval(p)) for p in param_grid]
+    return pick_sparsity_anchors(scanned, dense_f1, targets, collapse_frac)
+
+
 def _pick_lam(
-    C_tr: np.ndarray, y_tr: np.ndarray, C_te: np.ndarray, y_te: np.ndarray,
-    groups: list, args: argparse.Namespace,
+    C_tr: np.ndarray,
+    y_tr: np.ndarray,
+    C_te: np.ndarray,
+    y_te: np.ndarray,
+    groups: list,
+    args: argparse.Namespace,
 ) -> tuple[list[float], list[float]]:
     """Auto-pick the Lasso/group-lasso lambda grid via an F1-degradation
-    anchor search (ccbm.experiments.find_sparsity_anchors), run inline
-    against the CURRENT training setup -- so the grid can't silently go
-    stale relative to upstream training-detail changes (features, probe,
-    dataset revisions). Only scans whichever of --lasso-lam/--group-lasso-lam
-    wasn't given explicitly (an explicit value is always respected as-is);
+    anchor search (find_sparsity_anchors above), run inline against the
+    CURRENT training setup -- so the grid can't silently go stale relative
+    to upstream training-detail changes (features, probe, dataset
+    revisions). Only scans whichever of --lasso-lam/--group-lasso-lam wasn't
+    given explicitly (an explicit value is always respected as-is);
     group-lasso is never auto-scanned on a dataset with no attribute groups."""
     need_lasso = args.lasso_lam is None
     need_glasso = args.group_lasso_lam is None and bool(groups)
@@ -132,6 +198,7 @@ def _pick_lam(
             f1 = label_f1(y_te, np.argmax(C_te @ W.T + b, axis=1))
             support = float(np.mean(np.sum(W != 0, axis=1)))
             return f1, support
+
         return _eval
 
     if need_lasso:
@@ -139,7 +206,9 @@ def _pick_lam(
         lasso_lam = [lam for lam, _, _ in anchors]
         print(f"  auto-picked Lasso lambda anchors: {lasso_lam}", flush=True)
     if need_glasso:
-        anchors = find_sparsity_anchors(eval_at("grouplasso"), GLASSO_SCAN_GRID, dense_f1)
+        anchors = find_sparsity_anchors(
+            eval_at("grouplasso"), GLASSO_SCAN_GRID, dense_f1
+        )
         glasso_lam = [lam for lam, _, _ in anchors]
         print(f"  auto-picked group-lasso lambda anchors: {glasso_lam}", flush=True)
 
