@@ -16,7 +16,7 @@ grouped/tabular shape.
 
 Unless --lasso-lam/--group-lasso-lam is given explicitly, the lambda grid for
 each is auto-picked (_pick_lam) via an inline F1-degradation anchor search
-(find_sparsity_anchors below), run against the current training data -- so
+(pick_sparsity_anchors below), run against the current training data -- so
 the grid tracks the actual model being trained instead of a hardcoded
 constant that can quietly go stale.
 
@@ -43,7 +43,6 @@ import csv
 import pickle
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
-from typing import Callable
 
 import numpy as np
 
@@ -55,10 +54,9 @@ from ccbm.model import concept_f1, fit_concept_probe, fit_inference_layer, label
 from ccbm.paths import csv_path, model_dir
 
 # Coarse log-grids for the Lasso/group-lasso F1-degradation anchor search
-# (pick_sparsity_anchors/find_sparsity_anchors below), used by _pick_lam
-# whenever --lasso-lam/--group-lasso-lam isn't given explicitly, so the
-# anchors track the current training setup instead of a hand-picked grid
-# that can go stale.
+# (pick_sparsity_anchors below), used by _pick_lam whenever
+# --lasso-lam/--group-lasso-lam isn't given explicitly, so the anchors track
+# the current training setup instead of a hand-picked grid that can go stale.
 LASSO_SCAN_GRID = [0.333, 1.0, 3.33, 10.0, 33.3, 100.0, 333.0, 1000.0]
 GLASSO_SCAN_GRID = [0.001, 0.003, 0.01, 0.02, 0.03, 0.05, 0.1, 0.2]
 
@@ -81,19 +79,20 @@ def fit_layer(
     y_tr: np.ndarray,
     args: argparse.Namespace,
 ):
-    """Solver dispatch shared by both regimes. L1 uses a lower epoch cap under
-    the backbone regime (weak penalties on near-separable data make SAGA very
-    slow, and only the sparsity pattern matters); grouplasso and dense use
-    --max-iter throughout."""
+    """Solver dispatch shared by both regimes. --max-iter means different
+    things depending on kind: for dense/grouplasso it's a genuine convergence
+    cap; for L1 (SAGA) it's effectively a sparsity-pattern cap, since weak
+    penalties on near-separable data (the --backbone regime especially) won't
+    fully converge within any practical cap anyway and only the sparsity
+    pattern matters."""
     if kind == "grouplasso":
         return fit_group_lasso_layer(Chat_tr, y_tr, lam=param, max_iter=args.max_iter)
-    max_iter = args.l1_max_iter if (kind == "l1" and args.backbone) else args.max_iter
     return fit_inference_layer(
         Chat_tr,
         y_tr,
         sparse=(kind == "l1"),
         lam=param,
-        max_iter=max_iter,
+        max_iter=args.max_iter,
         verbose=args.backbone,
     )
 
@@ -121,14 +120,11 @@ def pick_sparsity_anchors(
     targets: tuple[float, ...] = (0.99, 0.95, 0.90),
     collapse_frac: float = 0.5,
 ) -> list[tuple[float, float, float]]:
-    """Pure selection half of find_sparsity_anchors: given an already-scanned
-    [(param, f1, support), ...] list (e.g. cached from a prior scan, so a
-    caller that also wants to print/inspect every scanned point doesn't pay
-    for each fit twice), pick anchors by F1 degradation relative to
-    `dense_f1`. See find_sparsity_anchors's docstring for the target/
-    collapse/dedup semantics -- this is the same logic, just decoupled from
-    the fitting.
-    """
+    """Given an already-scanned [(param, f1, support), ...] list, pick
+    anchors by F1 degradation relative to `dense_f1`: the point closest to
+    each target fraction of dense_f1, plus the sparsest point that hasn't
+    yet collapsed below `collapse_frac` of dense_f1, deduplicated by
+    (rounded) support and sorted densest -> sparsest."""
     candidates: list[tuple[float, float, float]] = []
     for t in targets:
         target_f1 = t * dense_f1
@@ -151,22 +147,6 @@ def pick_sparsity_anchors(
         anchors.append((p, f1, supp))
     anchors.sort(key=lambda row: -row[2])
     return anchors
-
-
-def find_sparsity_anchors(
-    fit_and_eval: Callable[[float], tuple[float, float]],
-    param_grid: list[float],
-    dense_f1: float,
-    targets: tuple[float, ...] = (0.99, 0.95, 0.90),
-    collapse_frac: float = 0.5,
-) -> list[tuple[float, float, float]]:
-    """Convenience wrapper: scans `param_grid` by calling `fit_and_eval` once
-    per point, then delegates to pick_sparsity_anchors. If you also want to
-    print/inspect the raw scan, scan once yourself and call
-    pick_sparsity_anchors directly instead -- calling this after an
-    already-printed scan would redundantly re-fit every point."""
-    scanned = [(p, *fit_and_eval(p)) for p in param_grid]
-    return pick_sparsity_anchors(scanned, dense_f1, targets, collapse_frac)
 
 
 def _pick_lam(
@@ -275,16 +255,16 @@ def _load_backbone(args: argparse.Namespace):
     groups/class_names/attribute_names, which are re-read from the loader
     (cheap metadata, and keeps them from drifting relative to whatever's in
     the .npz)."""
-    feat = load_features(args.features or f"features/{args.dataset}_clip.npz")
+    feat = load_features(f"features/{args.dataset}_clip.npz")
     loader, default_root = _DATASETS[args.dataset]
-    data = loader(args.data_root or default_root)
+    data = loader(default_root)
     is_train, is_test = feat["split"] == 0, feat["split"] == 2
     Z_tr, Z_te = feat["features"][is_train], feat["features"][is_test]
     C_gt_tr, C_gt_te = feat["concept_labels"][is_train], feat["concept_labels"][is_test]
     y_tr, y_te = feat["labels"][is_train].astype(int), feat["labels"][is_test].astype(int)
     groups = data.attribute_groups
     class_names, attribute_names = data.class_names, data.attribute_names
-    out_dir = Path(args.out_dir or model_dir(args.dataset, args.backbone))
+    out_dir = Path(model_dir(args.dataset, args.backbone))
     probe_desc = (
         f"{C_gt_tr.shape[1]} concepts ({len(groups)} one-hot groups)"
         if groups
@@ -320,13 +300,13 @@ def _load_no_backbone(args: argparse.Namespace):
     results-CSV path (results/<dataset>_no_backbone.csv by default; backbone
     caches models but writes no CSV)."""
     loader, default_root = _DATASETS[args.dataset]
-    data = loader(args.data_root or default_root)
+    data = loader(default_root)
     is_train, is_test = data.split == 0, data.split == 2
     C_tr, C_te = data.concept_labels[is_train], data.concept_labels[is_test]
     y_tr, y_te = data.labels[is_train], data.labels[is_test]
     groups = data.attribute_groups
-    out_path = Path(args.out or csv_path(args.dataset, args.backbone))
-    cache_dir = Path(args.cache_dir or model_dir(args.dataset, args.backbone))
+    out_path = Path(csv_path(args.dataset, args.backbone))
+    cache_dir = Path(model_dir(args.dataset, args.backbone))
     _print_split_summary(C_tr.shape[0], C_te.shape[0], C_tr.shape[1], data.class_names, y_tr)
     return C_tr, C_te, y_tr, y_te, groups, cache_dir, out_path
 
@@ -431,27 +411,6 @@ def main() -> None:
         "--dataset", choices=list(_DATASETS), default="cub"
     )
     parser.add_argument(
-        "--data-root", default=None, help="defaults to the dataset's standard path"
-    )
-    parser.add_argument(
-        "--features",
-        default=None,
-        help="--backbone only: defaults to features/<dataset>_clip.npz",
-    )
-    parser.add_argument(
-        "--out",
-        default=None,
-        help="no-backbone only: results CSV path (per-dataset default)",
-    )
-    parser.add_argument(
-        "--out-dir",
-        default=None,
-        help="--backbone only: models output dir (per-dataset default)",
-    )
-    parser.add_argument(
-        "--cache-dir", default=None, help="no-backbone only: (W, b) cache dir"
-    )
-    parser.add_argument(
         "--lasso-lam",
         type=float,
         nargs="+",
@@ -473,14 +432,9 @@ def main() -> None:
         "--max-iter",
         type=int,
         default=2000,
-        help="epoch/iteration cap for dense, group-lasso, and no-backbone L1 fits.",
-    )
-    parser.add_argument(
-        "--l1-max-iter",
-        type=int,
-        default=300,
-        help="--backbone only: SAGA epoch cap for L1 configs (kept modest -- only the sparsity "
-        "pattern matters, and weak penalties on near-separable data converge slowly).",
+        help="epoch/iteration cap, shared by every solver (see fit_layer) -- a genuine "
+        "convergence cap for dense/group-lasso, effectively a sparsity-pattern cap for L1 "
+        "(SAGA rarely fully converges on near-separable --backbone data anyway).",
     )
     parser.add_argument(
         "--refit",

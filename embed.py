@@ -28,6 +28,7 @@ MODELS = [
     "ConvNext-Base",  # Convolutional
     "ViT-L-14-quickgelu",  # Original CLIP
 ]
+_PRETRAINED = "openai"  # the only weights anything in this codebase uses
 
 
 def extract_clip_features_resumable(
@@ -101,7 +102,6 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", choices=DATASETS, required=True)
     parser.add_argument("--model", choices=MODELS, required=True)
-    parser.add_argument("--pretrained", default="openai")
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--batch-size", type=int, default=256)
     args = parser.parse_args()
@@ -117,7 +117,7 @@ def main() -> None:
     chunk_dir = f"features/{args.dataset}_clip_chunks"
 
     print(
-        f"extracting {args.model}/{args.pretrained} features on {args.device} "
+        f"extracting {args.model}/{_PRETRAINED} features on {args.device} "
         f"({args.batch_size}-image checkpoints, resumable)...",
         flush=True,
     )
@@ -126,7 +126,7 @@ def main() -> None:
         data.image_paths,
         out_dir=chunk_dir,
         model_name=args.model,
-        pretrained=args.pretrained,
+        pretrained=_PRETRAINED,
         batch_size=args.batch_size,
         device=args.device,
     )
