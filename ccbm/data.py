@@ -71,6 +71,12 @@ def load_cub(root: str | Path) -> Data:
     empirically) and why filtering to a fixed attribute subset first (as Koh et
     al.'s 112-attribute list does) was tried and rejected (fabricates the wrong
     winner in 60.8% of class-groups). CUB has no val split, so `split` is 0/2 only.
+
+    Matching Koh et al. 2020's own preprocessing (github.com/yewsiang/
+    ConceptBottleneck, CUB/generate_new_data.py: "Use train.pkl to aggregate
+    attributes on class level"), the vote is computed from TRAIN-split images
+    only -- a class's test images never influence its own ground-truth
+    concept label.
     """
     root = Path(root)
     base = root / "CUB_200_2011"
@@ -128,7 +134,10 @@ def load_cub(root: str | Path) -> Data:
         # are needed here.
         parts = line.split()
         img_id, attr_id, is_present = int(parts[0]), int(parts[1]), int(parts[2])
-        cls = labels[id_to_idx[img_id]]
+        idx = id_to_idx[img_id]
+        if not split_is_train[idx]:
+            continue  # train-split images only, matching Koh et al. 2020
+        cls = labels[idx]
         presence_sum[cls, attr_id - 1] += is_present
         presence_count[cls, attr_id - 1] += 1
     vote_share = presence_sum / np.maximum(presence_count, 1)
