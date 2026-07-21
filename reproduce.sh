@@ -39,11 +39,11 @@ def row(name, n_classes, n_concepts, n_categ, n_tr, n_val, n_te):
           f"train={n_tr:7d}  val={n_val:6d}  test={n_te:6d}")
 
 d = load_cub("datasets/CUB_200_2011")
-tr = int(d.split_is_train.sum())
+tr = int((d.split == 0).sum())
 row("CUB", len(d.class_names), d.concept_labels.shape[1], len(d.attribute_groups), tr, 0, len(d.labels) - tr)
 
 d = load_celeba("datasets/CelebA")
-row("CelebA", 2, d.attrs.shape[1] - 1, 0,
+row("CelebA", 2, d.concept_labels.shape[1], 0,
     int((d.split == 0).sum()), int((d.split == 1).sum()), int((d.split == 2).sum()))
 
 for name, loader, root in [("Zoo", load_zoo, "datasets/zoo"),
@@ -51,7 +51,7 @@ for name, loader, root in [("Zoo", load_zoo, "datasets/zoo"),
                            ("Mushroom", load_mushroom, "datasets/mushroom"),
                            ("Nursery", load_nursery, "datasets/nursery")]:
     d = loader(root)
-    tr = int(d.split_is_train.sum())
+    tr = int((d.split == 0).sum())
     row(name, len(np.unique(d.labels)), d.concept_labels.shape[1], len(d.attribute_groups),
         tr, 0, len(d.labels) - tr)
 PY

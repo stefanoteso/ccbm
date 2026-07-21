@@ -31,7 +31,26 @@ def _one_hot_vote_per_group(
 
 
 @dataclass
-class CUBData:
+class Data:
+    """Homogeneous schema shared by every dataset loader below (CUB, CelebA,
+    and the four UCI tabular sets): same fields regardless of whether the
+    dataset has images, one-hot concept groups, or a val split. Datasets that
+    don't have a given field's source information just fill it with the
+    empty/trivial value (e.g. image_paths=[] for tabular sets,
+    attribute_groups=[] for CelebA's independent binary attributes) rather
+    than omitting the field.
+    """
+
+    concept_labels: np.ndarray  # (N, k) float32 in {0,1}
+    labels: np.ndarray  # (N,) int, 0-indexed class id
+    split: np.ndarray  # (N,) int: 0=train, 1=val, 2=test
+    class_names: list[str]
+    attribute_names: list[str]  # (k,)
+    attribute_groups: list[np.ndarray]  # index arrays, one per one-hot group
+    image_paths: list[str] = field(default_factory=list)  # absolute paths; [] if imageless
+
+
+def load_cub(root: str | Path) -> Data:
     """Expects the standard Caltech layout, e.g.:
         datasets/CUB_200_2011/attributes.txt
         datasets/CUB_200_2011/CUB_200_2011/images/...
@@ -50,32 +69,8 @@ class CUBData:
     per-attribute threshold is not one-hot in general (0/200 CUB classes were,
     empirically) and why filtering to a fixed attribute subset first (as Koh et
     al.'s 112-attribute list does) was tried and rejected (fabricates the wrong
-    winner in 60.8% of class-groups).
+    winner in 60.8% of class-groups). CUB has no val split, so `split` is 0/2 only.
     """
-
-    image_paths: list[str]  # absolute paths, indexed like everything else below
-    labels: np.ndarray  # (N,) int, 0-indexed class id
-    split_is_train: np.ndarray  # (N,) bool
-    concept_labels: np.ndarray  # (N, k) float32 in {0,1}, class-level majority vote
-    class_names: list[str]  # (200,)
-    attribute_names: list[str]  # (k,) e.g. "has_bill_shape::curved_(up_or_down)"
-    attribute_groups: list[np.ndarray]  # index arrays, one per "has_xxx::" prefix
-
-    @property
-    def attrs(self) -> np.ndarray:
-        """Alias for concept_labels: same (N, k) float32 {0,1} shape/meaning
-        as CelebAData.attrs, so callers (e.g. embed.py) can treat both
-        datasets uniformly."""
-        return self.concept_labels
-
-    @property
-    def split(self) -> np.ndarray:
-        """CelebA-style int split (0=train, 2=test; CUB has no val bucket),
-        derived from split_is_train for the same uniform-interface reason."""
-        return np.where(self.split_is_train, 0, 2)
-
-
-def load_cub(root: str | Path) -> CUBData:
     root = Path(root)
     base = root / "CUB_200_2011"
     if not base.exists():
@@ -141,11 +136,12 @@ def load_cub(root: str | Path) -> CUBData:
         vote_share, attribute_groups, np.random.default_rng(0)
     )
     concept_labels = class_attrs[labels].astype(np.float32)
+    split = np.where(split_is_train, 0, 2)
 
-    return CUBData(
+    return Data(
         image_paths=image_paths,
         labels=labels,
-        split_is_train=split_is_train,
+        split=split,
         concept_labels=concept_labels,
         class_names=class_names,
         attribute_names=attribute_names,
@@ -153,17 +149,9 @@ def load_cub(root: str | Path) -> CUBData:
     )
 
 
-@dataclass
-class CelebAData:
-    attribute_names: list[str]  # (40,)
-    attrs: np.ndarray  # (N, 40) float32 in {0,1} (-1/1 in the raw file)
-    split: np.ndarray  # (N,) int: 0=train, 1=val, 2=test (official CelebA partition)
-    image_paths: list[str] = field(
-        default_factory=list
-    )  # absolute paths, same order/index as attrs/split
-
-
-def load_celeba(root: str | Path, images_dir: str | Path | None = None) -> CelebAData:
+def load_celeba(
+    root: str | Path, images_dir: str | Path | None = None, target: str = "Male"
+) -> Data:
     """Expects the standard (e.g. Kaggle-mirrored) CelebA layout:
     list_attr_celeba.csv     -- image_id, then 40 columns of -1/1
     list_eval_partition.csv  -- image_id, partition (0=train, 1=val, 2=test)
@@ -196,44 +184,27 @@ def load_celeba(root: str | Path, images_dir: str | Path | None = None) -> Celeb
     )
     image_paths = [str(images_dir / image_id) for image_id in image_ids]
 
-    return CelebAData(
-        attribute_names=attribute_names,
-        attrs=attrs,
+    # Fold the chosen target attribute into `labels`/`class_names`, one-hot-CBM
+    # style (like every other loader here): CelebA has no genuine "no groups"
+    # concept vs. label distinction in the raw file, but the paper always
+    # predicts one fixed attribute (Male) from the other 39 independent ones.
+    target_idx = attribute_names.index(target)
+    concept_idx = [i for i in range(len(attribute_names)) if i != target_idx]
+
+    return Data(
+        concept_labels=attrs[:, concept_idx],
+        labels=attrs[:, target_idx].astype(int),
         split=split,
+        class_names=[f"not_{target}", target],
+        attribute_names=[attribute_names[i] for i in concept_idx],
+        attribute_groups=[],  # CelebA's 39 remaining attributes are independent binary concepts
         image_paths=image_paths,
     )
 
 
-def celeba_concept_columns(data: CelebAData, target: str) -> tuple[list[int], int]:
-    """Split CelebA's 40 attributes into (concept_idx, target_idx) for
-    predicting `target` from the other 39. The one shared derivation behind
-    every CelebA experiment (train.py, sweep.py) -- callers apply their own
-    split masks (train=partition 0, test=partition 2, val=1 unused) on top."""
-    target_idx = data.attribute_names.index(target)
-    concept_idx = [i for i in range(len(data.attribute_names)) if i != target_idx]
-    return concept_idx, target_idx
-
-
-@dataclass
-class TabularConceptData:
-    """Shared shape for the backbone-less UCI experiments (train.py):
-    no images, no g -- concept_labels IS the raw input table, one-hot-encoded.
-    Mirrors the subset of CUBData's fields that script actually reads
-    (concept_labels, labels, split_is_train, attribute_groups);
-    class_names/attribute_names are kept for reporting."""
-
-    concept_labels: np.ndarray  # (N, k) float32 in {0,1}
-    labels: np.ndarray  # (N,) int, 0-indexed class id
-    split_is_train: np.ndarray  # (N,) bool
-    class_names: list[str]
-    attribute_names: list[str]  # (k,) e.g. "legs=4"
-    attribute_groups: list[
-        np.ndarray
-    ]  # index arrays, one per categorical source column
-
-
 def _stratified_split(labels: np.ndarray, train_frac: float, seed: int) -> np.ndarray:
-    """Per-class shuffled split so small classes aren't wiped out of train or test."""
+    """Per-class shuffled split so small classes aren't wiped out of train or
+    test. Returns an int split array (0=train, 2=test; no val bucket)."""
     rng = np.random.default_rng(seed)
     split_is_train = np.zeros(len(labels), dtype=bool)
     for cls in np.unique(labels):
@@ -242,7 +213,7 @@ def _stratified_split(labels: np.ndarray, train_frac: float, seed: int) -> np.nd
         n_train = max(1, round(len(idx) * train_frac))
         n_train = min(n_train, len(idx) - 1) if len(idx) > 1 else len(idx)
         split_is_train[idx[:n_train]] = True
-    return split_is_train
+    return np.where(split_is_train, 0, 2)
 
 
 def _one_hot_encode_columns(
@@ -272,7 +243,7 @@ def _one_hot_encode_columns(
 
 def load_zoo(
     root: str | Path, train_frac: float = 0.8, seed: int = 0
-) -> TabularConceptData:
+) -> Data:
     """UCI Zoo (https://archive.ics.uci.edu/dataset/111/zoo): 101 animals, 7
     classes, 16 attributes. 15 are genuinely boolean (kept as singleton
     "groups" of size 1, i.e. free/independent concepts -- ccbm's oracle
@@ -366,12 +337,12 @@ def load_zoo(
     attribute_groups.append(np.arange(offset, offset + len(legs_values)))
 
     concept_labels = np.concatenate(concept_labels_cols, axis=1)
-    split_is_train = _stratified_split(labels, train_frac, seed)
+    split = _stratified_split(labels, train_frac, seed)
 
-    return TabularConceptData(
+    return Data(
         concept_labels=concept_labels,
         labels=labels,
-        split_is_train=split_is_train,
+        split=split,
         class_names=class_names,
         attribute_names=attribute_names,
         attribute_groups=attribute_groups,
@@ -380,7 +351,7 @@ def load_zoo(
 
 def load_car_evaluation(
     root: str | Path, train_frac: float = 0.8, seed: int = 0
-) -> TabularConceptData:
+) -> Data:
     """UCI Car Evaluation (https://archive.ics.uci.edu/dataset/19/car+evaluation):
     1728 cars, 6 categorical attributes (ragged group sizes: buying/maint 4,
     doors 4, persons 3, lug_boot 3, safety 3), one-hot encoded into 6 groups
@@ -408,12 +379,12 @@ def load_car_evaluation(
 
     class_names = ["unacc", "acc"]
     labels = np.array([0 if r[6] == "unacc" else 1 for r in rows], dtype=int)
-    split_is_train = _stratified_split(labels, train_frac, seed)
+    split = _stratified_split(labels, train_frac, seed)
 
-    return TabularConceptData(
+    return Data(
         concept_labels=concept_labels,
         labels=labels,
-        split_is_train=split_is_train,
+        split=split,
         class_names=class_names,
         attribute_names=attribute_names,
         attribute_groups=attribute_groups,
@@ -422,7 +393,7 @@ def load_car_evaluation(
 
 def load_mushroom(
     root: str | Path, train_frac: float = 0.8, seed: int = 0
-) -> TabularConceptData:
+) -> Data:
     """UCI Mushroom (https://archive.ics.uci.edu/dataset/73/mushroom): 8124
     mushrooms, binary target (edible/poisonous), 22 categorical attributes
     one-hot encoded into 22 ragged groups (sizes 1-12) / 117 concept columns.
@@ -450,12 +421,12 @@ def load_mushroom(
 
     class_names = ["e", "p"]
     labels = np.array([0 if r[0] == "e" else 1 for r in rows], dtype=int)
-    split_is_train = _stratified_split(labels, train_frac, seed)
+    split = _stratified_split(labels, train_frac, seed)
 
-    return TabularConceptData(
+    return Data(
         concept_labels=concept_labels,
         labels=labels,
-        split_is_train=split_is_train,
+        split=split,
         class_names=class_names,
         attribute_names=attribute_names,
         attribute_groups=attribute_groups,
@@ -464,7 +435,7 @@ def load_mushroom(
 
 def load_nursery(
     root: str | Path, train_frac: float = 0.8, seed: int = 0
-) -> TabularConceptData:
+) -> Data:
     """UCI Nursery (https://archive.ics.uci.edu/dataset/76/nursery): 12960
     nursery-school applications, 8 categorical attributes one-hot encoded
     into 8 ragged groups (sizes 2-5) / 27 concept columns. The "recommend"
@@ -503,12 +474,12 @@ def load_nursery(
     class_names = sorted(set(r[8] for r in rows))
     cls_to_id = {c: i for i, c in enumerate(class_names)}
     labels = np.array([cls_to_id[r[8]] for r in rows], dtype=int)
-    split_is_train = _stratified_split(labels, train_frac, seed)
+    split = _stratified_split(labels, train_frac, seed)
 
-    return TabularConceptData(
+    return Data(
         concept_labels=concept_labels,
         labels=labels,
-        split_is_train=split_is_train,
+        split=split,
         class_names=class_names,
         attribute_names=attribute_names,
         attribute_groups=attribute_groups,

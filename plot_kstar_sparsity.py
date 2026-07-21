@@ -18,8 +18,8 @@ Two regimes, mirroring train.py/sweep.py:
     same two sources used to build the paper's Table 2.
   * real-backbone: results/kstar_sweep_backbone.csv (k*/grow_shrink, from
     sweep.py --backbone) joined against Support computed directly from the
-    cached TrainedCBM models (models/backbone_full, models/celeba_backbone_
-    full/Male), since that regime has no separate per-config results CSV.
+    cached TrainedCBM models (models/cub_backbone, models/celeba_backbone),
+    since that regime has no separate per-config results CSV.
 
 Usage:
     uv run python plot_kstar_sparsity.py
@@ -51,10 +51,11 @@ _DATASETS = [
     ("Nursery", "nursery", "results/nursery_no_backbone.csv"),
 ]
 
-# (display name, kstar_sweep_backbone.csv dataset key, cached-models dir)
+# (display name, kstar_sweep_backbone.csv dataset key, cached-models dir --
+# models/<dataset>_backbone, same convention train.py/sweep.py use)
 _BACKBONE_DATASETS = [
-    ("CUB", "cub", "models/backbone_full"),
-    ("CelebA", "celeba", "models/celeba_backbone_full/Male"),
+    ("CUB", "cub", "models/cub_backbone"),
+    ("CelebA", "celeba", "models/celeba_backbone"),
 ]
 
 _STRATEGY_TITLE = {"lasso": "Lasso", "glasso": "Group Lasso"}

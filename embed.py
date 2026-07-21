@@ -111,7 +111,7 @@ def main() -> None:
         data = load_cub("datasets/CUB_200_2011")
     else:
         data = load_celeba("datasets/CelebA")
-    print(f"{len(data.image_paths)} images, {len(data.attribute_names)} attrs")
+    print(f"{len(data.image_paths)} images, {len(data.attribute_names)} concepts")
 
     out_path = Path(f"features/{args.dataset}_clip.npz")
     chunk_dir = f"features/{args.dataset}_clip_chunks"
@@ -142,8 +142,8 @@ def main() -> None:
     save_features(
         out_path,
         features=features,
-        attrs=data.attrs,
-        attribute_names=data.attribute_names,
+        concept_labels=data.concept_labels,
+        labels=data.labels,
         split=data.split,
     )
     print(f"saved to {out_path}")

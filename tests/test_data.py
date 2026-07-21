@@ -74,7 +74,7 @@ def test_load_zoo_shape_and_groups():
     # every legs group sums to 1 (one-hot), booleans are plain 0/1
     assert np.all(data.concept_labels[:, data.attribute_groups[0]].sum(axis=1) == 1)
     assert set(np.unique(data.concept_labels)) <= {0.0, 1.0}
-    assert data.split_is_train.sum() + (~data.split_is_train).sum() == 101
+    assert (data.split == 0).sum() + (data.split == 2).sum() == 101
 
 
 def test_load_car_evaluation_shape_and_groups():

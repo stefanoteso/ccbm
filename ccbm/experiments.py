@@ -10,32 +10,13 @@ from ccbm.heuristics import topk_activation, topk_product, topk_weight
 from ccbm.oracle import grow_shrink, oracle
 
 
-def load_test_features_and_labels(
-    feat: dict, target: str | None = None
-) -> tuple[np.ndarray, np.ndarray]:
+def load_test_features_and_labels(feat: dict) -> tuple[np.ndarray, np.ndarray]:
     """Returns (Z_te, y_te): test-split features and integer labels, from a
-    features .npz dict produced by embed.py (CUB or CelebA) -- the two
-    schemas differ:
-      - CUB-style: "labels" (int, multiclass 0..199) + "split_is_train" (bool).
-      - CelebA-style: "attrs" (float 0/1, one column per attribute) +
-        "attribute_names" + "split" (0=train, 1=val, 2=test). `target` picks
-        which attribute column is the label (required for this schema, since
-        there is no single fixed "label" column).
-    """
-    Z = feat["features"]
-    if "labels" in feat:
-        is_train = feat["split_is_train"].astype(bool)
-        return Z[~is_train], feat["labels"][~is_train]
-    if target is None:
-        raise ValueError(
-            "this features file is CelebA-style (has 'attrs'/'attribute_names'/'split', not "
-            "'labels'/'split_is_train') -- pass --target to pick which attribute is the label"
-        )
-    attribute_names = list(feat["attribute_names"])
-    target_idx = attribute_names.index(target)
+    features .npz dict produced by embed.py -- same schema regardless of
+    dataset ("features", "concept_labels", "labels", "split" with
+    0=train/1=val/2=test)."""
     is_test = feat["split"] == 2
-    y = feat["attrs"][:, target_idx].astype(int)
-    return Z[is_test], y[is_test]
+    return feat["features"][is_test], feat["labels"][is_test].astype(int)
 
 
 def minimal_heuristic_k(

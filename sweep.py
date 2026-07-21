@@ -3,12 +3,12 @@ best-of-3-seeds size), across every cached inference-layer config.
 
 Two regimes (mirrors train.py):
   * no-backbone (default): fits over the 6 ground-truth-concept datasets,
-    loading (W, b) tuples from models/no_backbone*, and writes
+    loading (W, b) tuples from models/<dataset>_no_backbone/, and writes
     results/kstar_sweep.csv.
-  * --backbone: loads TrainedCBM models from models/backbone_full and
-    models/celeba_backbone_full/Male, computes concepts from the probe's
-    softmax output on real CLIP features, additionally reports label/concept
-    F1, and writes results/kstar_sweep_backbone.csv.
+  * --backbone: loads TrainedCBM models from models/cub_backbone and
+    models/celeba_backbone, computes concepts from the probe's softmax
+    output on real CLIP features, additionally reports label/concept F1,
+    and writes results/kstar_sweep_backbone.csv.
 
 Concepts under --backbone are *soft* probe outputs (a group's members sum to
 1 but aren't {0,1}), so fixing a group's argmax member no longer forces the
@@ -32,7 +32,6 @@ from pathlib import Path
 import numpy as np
 
 from ccbm.data import (
-    celeba_concept_columns,
     load_car_evaluation,
     load_celeba,
     load_cub,
@@ -191,56 +190,56 @@ def _sweep_no_backbone(
 def _no_backbone_all(workers: int) -> dict[str, list[dict]]:
     def tab(loader, root):
         d = loader(root)
-        return d.concept_labels, d.labels, d.split_is_train, d.attribute_groups
+        return d.concept_labels, d.labels, d.split == 0, d.attribute_groups
 
     def celeba():
         d = load_celeba("datasets/CelebA")
-        concept_idx, target_idx = celeba_concept_columns(d, "Male")
-        keep = (d.split == 0) | (d.split == 2)
+        keep = d.split != 1  # exclude val
         return (
-            d.attrs[keep][:, concept_idx],
-            d.attrs[keep][:, target_idx].astype(int),
+            d.concept_labels[keep],
+            d.labels[keep],
             (d.split == 0)[keep],
-            [],
+            d.attribute_groups,
         )
 
-    # sorted fastest -> slowest (by concept/group count, the main cost driver)
+    # sorted fastest -> slowest (by concept/group count, the main cost driver).
+    # Cache dirs follow train.py's _model_dir convention: models/<dataset>_no_backbone.
     return {
         "celeba": _sweep_no_backbone(
-            "CelebA", celeba, "models/celeba_no_backbone/Male", 500, workers=workers
+            "CelebA", celeba, "models/celeba_no_backbone", 500, workers=workers
         ),
         "zoo": _sweep_no_backbone(
             "Zoo",
             lambda: tab(load_zoo, "datasets/zoo"),
-            "models/no_backbone_zoo",
+            "models/zoo_no_backbone",
             21,
             workers=workers,
         ),
         "car": _sweep_no_backbone(
             "Car Eval",
             lambda: tab(load_car_evaluation, "datasets/car_evaluation"),
-            "models/no_backbone_car",
+            "models/car_no_backbone",
             250,
             workers=workers,
         ),
         "nursery": _sweep_no_backbone(
             "Nursery",
             lambda: tab(load_nursery, "datasets/nursery"),
-            "models/no_backbone_nursery",
+            "models/nursery_no_backbone",
             250,
             workers=workers,
         ),
         "mushroom": _sweep_no_backbone(
             "Mushroom",
             lambda: tab(load_mushroom, "datasets/mushroom"),
-            "models/no_backbone_mushroom",
+            "models/mushroom_no_backbone",
             250,
             workers=workers,
         ),
         "cub": _sweep_no_backbone(
             "CUB",
             lambda: tab(load_cub, "datasets/CUB_200_2011"),
-            "models/no_backbone",
+            "models/cub_no_backbone",
             100,
             configs=_CUB_TABLE2_CONFIGS,
             workers=workers,
@@ -251,25 +250,19 @@ def _no_backbone_all(workers: int) -> dict[str, list[dict]]:
 # --- with-backbone regime -----------------------------------------------------
 
 
-def _test_concept_ground_truth(feat: dict, target: str | None) -> np.ndarray:
+def _test_concept_ground_truth(feat: dict) -> np.ndarray:
     """Ground-truth concept labels for the test split, aligned with
     load_test_features_and_labels's own test-split selection."""
-    if "labels" in feat:  # CUB-style
-        return feat["concept_labels"][~feat["split_is_train"].astype(bool)]
-    attribute_names = list(feat["attribute_names"])
-    concept_idx = [
-        i for i in range(len(attribute_names)) if i != attribute_names.index(target)
-    ]
-    return feat["attrs"][feat["split"] == 2][:, concept_idx]
+    return feat["concept_labels"][feat["split"] == 2]
 
 
 def _sweep_backbone(
-    name, features_path, target, cache_dir, n_sample, seed=0, workers=10
+    name, features_path, cache_dir, n_sample, seed=0, workers=10
 ) -> list[dict]:
     print(f"\nLoading {name} features ({features_path})...", flush=True)
     feat = load_features(features_path)
-    Z_te, y_te = load_test_features_and_labels(feat, target=target)
-    C_true_te = _test_concept_ground_truth(feat, target)
+    Z_te, y_te = load_test_features_and_labels(feat)
+    C_true_te = _test_concept_ground_truth(feat)
 
     rng = np.random.default_rng(seed)
     rows = []
@@ -310,21 +303,20 @@ def _sweep_backbone(
 
 
 def _backbone_all(workers: int) -> dict[str, list[dict]]:
-    # CelebA first (no groups, cheap); CUB last (group-aware, expensive).
+    # CelebA first (no groups, cheap); CUB last (group-aware, expensive). Cache
+    # dirs follow train.py's _model_dir convention: models/<dataset>_backbone.
     return {
         "celeba": _sweep_backbone(
             "CelebA",
             "features/celeba_clip.npz",
-            "Male",
-            "models/celeba_backbone_full/Male",
+            "models/celeba_backbone",
             500,
             workers=workers,
         ),
         "cub": _sweep_backbone(
             "CUB",
             "features/cub_clip.npz",
-            None,
-            "models/backbone_full",
+            "models/cub_backbone",
             100,
             workers=workers,
         ),
