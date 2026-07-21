@@ -38,7 +38,7 @@ from ccbm.experiments import (
     load_test_features_and_labels,
     minimal_k_star,
 )
-from ccbm.features import load_features
+from ccbm.features import feature_path, load_features
 from ccbm.model import concept_f1_categorical, label_f1
 from ccbm.paths import model_dir
 
@@ -303,7 +303,7 @@ def _backbone_all(workers: int) -> dict[str, list[dict]]:
         key: _sweep_or_skip(
             name,
             lambda key=key, name=name: _sweep_backbone(
-                name, f"features/{key}_clip.npz", model_dir(key, backbone=True), _N_SAMPLE,
+                name, feature_path(key), model_dir(key, backbone=True), _N_SAMPLE,
                 workers=workers,
             ),
         )

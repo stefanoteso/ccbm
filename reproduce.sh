@@ -174,13 +174,19 @@ PY
 
 # --- Phase 1: CLIP features (needed for the real-backbone table only) --------
 echo "### Phase 1: CLIP feature extraction (skipped if already cached, or if the dataset's images aren't present) ###"
-CLIP_MODEL="ViT-L-14-quickgelu"   # or ConvNext-Base; see embed.py's MODELS
+# ViT-L-14-quickgelu (OpenAI's original weights, via open_clip) is what
+# every reported result/table uses; ConvNext-Base (LAION-trained, also via
+# open_clip -- see embed.py) is reserved for the natural-CAXp outer-
+# approximation work and not extracted by this loop -- run embed.py for it
+# manually if/when needed.
+CLIP_MODEL="ViT-L-14-quickgelu"
+CLIP_MODEL_SLUG="vit-l-14-quickgelu"  # must match ccbm.features.feature_path's model.lower()
 DEVICE="cpu"                      # or cuda
 ACCEL="cpu"                       # or gpu; must match DEVICE (see pyproject.toml's cpu/gpu extras)
 
 extract_features() {
     local dataset="$1" data_dir="$2" marker="$3"
-    if [ -f "features/${dataset}_clip.npz" ]; then
+    if [ -f "features/${dataset}_${CLIP_MODEL_SLUG}_clip.npz" ]; then
         return
     fi
     if [ ! -f "datasets/$data_dir/$marker" ]; then
@@ -218,8 +224,8 @@ train_no_backbone wbcatt WBCAtt pbc_attr_v1_train.csv
 echo "### Phase 3: real-backbone concept probe + inference layers (skipped per-dataset if its features aren't present) ###"
 train_backbone() {
     local dataset="$1"
-    if [ ! -f "features/${dataset}_clip.npz" ]; then
-        echo "  (skipping --backbone $dataset -- features/${dataset}_clip.npz not present)"
+    if [ ! -f "features/${dataset}_${CLIP_MODEL_SLUG}_clip.npz" ]; then
+        echo "  (skipping --backbone $dataset -- features/${dataset}_${CLIP_MODEL_SLUG}_clip.npz not present)"
         return
     fi
     $TASKSET uv run python train.py $REFIT --workers "$WORKERS" --backbone --dataset "$dataset"

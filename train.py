@@ -49,7 +49,7 @@ import numpy as np
 from ccbm.adapter import TrainedCBM
 from ccbm.data import DATASETS as _DATASETS
 from ccbm.data import BACKBONE_DATASETS as _BACKBONE_DATASETS
-from ccbm.features import load_features
+from ccbm.features import feature_path, load_features
 from ccbm.group_lasso import fit_group_lasso_layer
 from ccbm.model import concept_f1, fit_concept_probe, fit_inference_layer, label_f1
 from ccbm.paths import csv_path, model_dir
@@ -254,7 +254,7 @@ def _load_backbone(args: argparse.Namespace):
     groups/class_names/attribute_names, which are re-read from the loader
     (cheap metadata, and keeps them from drifting relative to whatever's in
     the .npz)."""
-    feat = load_features(f"features/{args.dataset}_clip.npz")
+    feat = load_features(feature_path(args.dataset))
     loader, default_root = _DATASETS[args.dataset]
     data = loader(default_root)
     is_train, is_test = feat["split"] == 0, feat["split"] == 2
