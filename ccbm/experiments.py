@@ -9,8 +9,6 @@ import numpy as np
 from ccbm.heuristics import topk_activation, topk_product, topk_weight
 from ccbm.oracle import grow_shrink, oracle
 
-_INF = np.inf
-
 
 def load_test_features_and_labels(
     feat: dict, target: str | None = None
@@ -89,18 +87,29 @@ def minimal_k_star(
     groups: list[np.ndarray] | None = None,
 ) -> dict[str, int]:
     """minimal_heuristic_k for all three heuristics (universal certificate:
-    unbounded box). Returns {"activation": k*, "weight": k*, "product": k*}."""
+    each concept free within its own admissible range -- [0, 1] per concept,
+    plus the simplex sum=1 for grouped ones). Returns {"activation": k*,
+    "weight": k*, "product": k*}."""
     k_dim = c.shape[0]
-    l_inf, u_inf = np.full(k_dim, -_INF), np.full(k_dim, _INF)
+    # [0, 1] per concept, not +-inf: every concept -- grouped (softmax) or
+    # ungrouped (sigmoid) -- is a probability by construction (ccbm.model.
+    # ConceptProbe), so "universal" (no assumption about the input
+    # distribution) should still respect the representation's own admissible
+    # range, the same way oracle()'s group handling already clamps grouped
+    # members to the simplex regardless of what box is passed in. Grouped
+    # concepts are unaffected either way (that clamp already forces [0, 1]);
+    # this only changes ungrouped concepts, which previously got a literal
+    # +-inf box despite being sigmoid-bounded.
+    l_box, u_box = np.full(k_dim, 0.0), np.full(k_dim, 1.0)
     return {
         "activation": minimal_heuristic_k(
-            lambda k: topk_activation(c, k), W, b, y, c, l_inf, u_inf, groups, k_dim
+            lambda k: topk_activation(c, k), W, b, y, c, l_box, u_box, groups, k_dim
         ),
         "weight": minimal_heuristic_k(
-            lambda k: topk_weight(W[y], k), W, b, y, c, l_inf, u_inf, groups, k_dim
+            lambda k: topk_weight(W[y], k), W, b, y, c, l_box, u_box, groups, k_dim
         ),
         "product": minimal_heuristic_k(
-            lambda k: topk_product(c, W[y], k), W, b, y, c, l_inf, u_inf, groups, k_dim
+            lambda k: topk_product(c, W[y], k), W, b, y, c, l_box, u_box, groups, k_dim
         ),
     }
 
@@ -129,7 +138,16 @@ def grow_shrink_best_seed(
     than a model-informed seed -- drop it from seed_names for a faster,
     still-informative approximation when compute is tight."""
     k_dim = c.shape[0]
-    l_inf, u_inf = np.full(k_dim, -_INF), np.full(k_dim, _INF)
+    # [0, 1] per concept, not +-inf: every concept -- grouped (softmax) or
+    # ungrouped (sigmoid) -- is a probability by construction (ccbm.model.
+    # ConceptProbe), so "universal" (no assumption about the input
+    # distribution) should still respect the representation's own admissible
+    # range, the same way oracle()'s group handling already clamps grouped
+    # members to the simplex regardless of what box is passed in. Grouped
+    # concepts are unaffected either way (that clamp already forces [0, 1]);
+    # this only changes ungrouped concepts, which previously got a literal
+    # +-inf box despite being sigmoid-bounded.
+    l_box, u_box = np.full(k_dim, 0.0), np.full(k_dim, 1.0)
     all_seeds = {
         "index": list(range(k_dim)),
         "weight": list(np.argsort(-np.abs(W[y]))),
@@ -138,7 +156,7 @@ def grow_shrink_best_seed(
     }
     seeds = {name: all_seeds[name] for name in seed_names}
     sizes = {
-        name: len(grow_shrink(W, b, y, c, l_inf, u_inf, groups=groups, order=order))
+        name: len(grow_shrink(W, b, y, c, l_box, u_box, groups=groups, order=order))
         for name, order in seeds.items()
     }
     best_name = min(sizes, key=sizes.get)
