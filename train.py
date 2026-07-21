@@ -114,8 +114,13 @@ def fit_layer(
 
 
 def _fit_and_eval(
-    kind: str, lam: float, C_tr: np.ndarray, y_tr: np.ndarray, C_te: np.ndarray,
-    y_te: np.ndarray, args: argparse.Namespace,
+    kind: str,
+    lam: float,
+    C_tr: np.ndarray,
+    y_tr: np.ndarray,
+    C_te: np.ndarray,
+    y_te: np.ndarray,
+    args: argparse.Namespace,
 ) -> tuple[float, float]:
     """Module-level (not a closure) so it's picklable for ProcessPoolExecutor
     -- used by _pick_lam to fit every anchor-search candidate in parallel."""
@@ -213,12 +218,18 @@ def _pick_lam(
     if need_glasso:
         jobs += [("grouplasso", lam) for lam in GLASSO_SCAN_GRID]
 
-    print(f"  auto-anchor search: fitting {len(jobs)} candidates across "
-          f"up to {args.workers} worker processes...", flush=True)
+    print(
+        f"  auto-anchor search: fitting {len(jobs)} candidates across "
+        f"up to {args.workers} worker processes...",
+        flush=True,
+    )
     results: dict[tuple[str, float], tuple[float, float]] = {}
     with ProcessPoolExecutor(max_workers=min(args.workers, len(jobs))) as ex:
         futs = {
-            ex.submit(_fit_and_eval, kind, lam, C_tr, y_tr, C_te, y_te, args): (kind, lam)
+            ex.submit(_fit_and_eval, kind, lam, C_tr, y_tr, C_te, y_te, args): (
+                kind,
+                lam,
+            )
             for kind, lam in jobs
         }
         for fut in as_completed(futs):
@@ -255,101 +266,11 @@ def _fit_or_load_wb(
     return W, b
 
 
-def _train_no_backbone(args: argparse.Namespace) -> None:
-    if args.dataset == "celeba":
-        data = load_celeba(args.data_root or "datasets/CelebA")
-        concept_idx, target_idx = celeba_concept_columns(data, args.target)
-        is_train, is_test = data.split == 0, data.split == 2
-        C_tr, C_te = (
-            data.attrs[is_train][:, concept_idx],
-            data.attrs[is_test][:, concept_idx],
-        )
-        y_tr, y_te = data.attrs[is_train][:, target_idx].astype(int), data.attrs[
-            is_test
-        ][:, target_idx].astype(int)
-        lasso_lam, glasso_lam = _pick_lam(C_tr, y_tr, C_te, y_te, [], args)
-        out_path = Path(args.out or f"results/celeba_{args.target.lower()}.csv")
-        cache_dir = Path(args.cache_dir or "models/celeba_no_backbone") / args.target
-        extra = {"target": args.target}
-        print(
-            f"target={args.target!r}  train={C_tr.shape[0]}, test={C_te.shape[0]}, concepts={len(concept_idx)}, "
-            f"train positive rate={y_tr.mean():.3f}",
-            flush=True,
-        )
-    else:
-        loader, default_root = _NO_BACKBONE_DATASETS[args.dataset]
-        data = loader(args.data_root or default_root)
-        is_train = data.split_is_train
-        C_tr, C_te = data.concept_labels[is_train], data.concept_labels[~is_train]
-        y_tr, y_te = data.labels[is_train], data.labels[~is_train]
-        lasso_lam, glasso_lam = _pick_lam(
-            C_tr, y_tr, C_te, y_te, data.attribute_groups, args
-        )
-        suffix = (
-            "" if args.dataset == "cub" else f"_{args.dataset}"
-        )  # preserve pre-existing CUB paths
-        out_path = Path(args.out or f"results/q1_no_backbone{suffix}.csv")
-        cache_dir = Path(args.cache_dir or f"models/no_backbone{suffix}")
-        extra = {}
-        print(
-            f"train={C_tr.shape[0]}, test={C_te.shape[0]}, concepts={C_tr.shape[1]}, "
-            f"classes={len(data.class_names)}",
-            flush=True,
-        )
-
-    configs = build_configs(lasso_lam, glasso_lam)
-    fieldnames = list(extra) + [
-        "sparsity",
-        "label_f1",
-        "avg_nonzero_weights_per_class",
-        "global_concept_footprint",
-    ]
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    done: set[str] = set()
-    if out_path.exists() and not args.refit:
-        with open(out_path, newline="") as f:
-            done = {r["sparsity"] for r in csv.DictReader(f)}
-        if done:
-            print(
-                f"resuming: {len(done)} configs already in {out_path}: {sorted(done)}",
-                flush=True,
-            )
-    else:
-        with open(out_path, "w", newline="") as f:
-            csv.DictWriter(f, fieldnames=fieldnames).writeheader()
-
-    for ci, (name, kind, param) in enumerate(configs):
-        if name in done:
-            print(
-                f"[{ci + 1}/{len(configs)}] skipping {name}, already in {out_path}",
-                flush=True,
-            )
-            continue
-        print(f"[{ci + 1}/{len(configs)}] fitting {name}...", flush=True)
-        W, b = _fit_or_load_wb(cache_dir / f"{name}.pkl", kind, param, C_tr, y_tr, args)
-        y_hat = np.argmax(C_te @ W.T + b, axis=1)
-        row = {
-            **extra,
-            "sparsity": name,
-            "label_f1": label_f1(y_te, y_hat),
-            "avg_nonzero_weights_per_class": float(np.mean(np.sum(W != 0, axis=1))),
-            "global_concept_footprint": int(np.any(W != 0, axis=0).sum()),
-        }
-        print(
-            f"{name:14s} F1={row['label_f1']:.3f}  avg support={row['avg_nonzero_weights_per_class']:.1f}  "
-            f"global footprint={row['global_concept_footprint']}",
-            flush=True,
-        )
-        with open(out_path, "a", newline="") as f:
-            csv.DictWriter(f, fieldnames=fieldnames).writerow(row)
-
-    with open(out_path, newline="") as f:
-        n = len(list(csv.DictReader(f)))
-    print(f"\n{n} total rows in {out_path}", flush=True)
-
-
-def _train_backbone(args: argparse.Namespace) -> None:
+def _load_backbone(args: argparse.Namespace):
+    """--backbone data loading: CLIP features -> (cached or fit) concept
+    probe -> soft concept predictions C. Returns everything _train's shared
+    fit loop needs, plus `probe`/`class_names`/`attribute_names` for
+    wrapping each fitted (W, b) into a TrainedCBM."""
     feat = load_features(args.features or f"features/{args.dataset}_clip.npz")
     if args.dataset == "celeba":
         data = load_celeba(args.data_root or "datasets/CelebA")
@@ -357,7 +278,7 @@ def _train_backbone(args: argparse.Namespace) -> None:
         attribute_names = [data.attribute_names[i] for i in concept_idx]
         is_train, is_test = feat["split"] == 0, feat["split"] == 2
         Z_tr, Z_te = feat["features"][is_train], feat["features"][is_test]
-        C_tr, C_te = (
+        C_gt_tr, C_gt_te = (
             feat["attrs"][is_train][:, concept_idx],
             feat["attrs"][is_test][:, concept_idx],
         )
@@ -380,12 +301,15 @@ def _train_backbone(args: argparse.Namespace) -> None:
         data = load_cub(args.data_root or "datasets/CUB_200_2011")
         is_train = feat["split_is_train"].astype(bool)
         Z_tr, Z_te = feat["features"][is_train], feat["features"][~is_train]
-        C_tr, C_te = feat["concept_labels"][is_train], feat["concept_labels"][~is_train]
+        C_gt_tr, C_gt_te = (
+            feat["concept_labels"][is_train],
+            feat["concept_labels"][~is_train],
+        )
         y_tr, y_te = feat["labels"][is_train], feat["labels"][~is_train]
         groups = data.attribute_groups
         class_names, attribute_names = data.class_names, data.attribute_names
         out_dir = Path(args.out_dir or "models/backbone_full")
-        probe_desc = f"{C_tr.shape[1]} concepts ({len(groups)} one-hot groups)"
+        probe_desc = f"{C_gt_tr.shape[1]} concepts ({len(groups)} one-hot groups)"
 
     out_dir.mkdir(parents=True, exist_ok=True)
     probe_path = out_dir / "_probe.pkl"
@@ -398,44 +322,150 @@ def _train_backbone(args: argparse.Namespace) -> None:
             f"fitting concept probe on {Z_tr.shape[0]} train images, {probe_desc}...",
             flush=True,
         )
-        probe = fit_concept_probe(Z_tr, C_tr, groups=groups)
+        probe = fit_concept_probe(Z_tr, C_gt_tr, groups=groups)
         with open(probe_path, "wb") as f:
             pickle.dump(probe, f)
-    Chat_tr, Chat_te = probe.logits(Z_tr), probe.logits(Z_te)
+    C_tr, C_te = probe.logits(Z_tr), probe.logits(Z_te)
     print(
-        f"concept F1 (test, macro): {concept_f1(C_te, probe.hard_labels(Z_te)):.3f}",
+        f"concept F1 (test, macro): {concept_f1(C_gt_te, probe.hard_labels(Z_te)):.3f}",
         flush=True,
     )
+    return C_tr, C_te, y_tr, y_te, groups, out_dir, probe, class_names, attribute_names
 
-    lasso_lam, glasso_lam = _pick_lam(Chat_tr, y_tr, Chat_te, y_te, groups, args)
-    configs = build_configs(lasso_lam, glasso_lam)
-    for ci, (name, kind, param) in enumerate(configs):
-        model_path = out_dir / f"{name}.pkl"
-        if model_path.exists() and not args.refit:
-            print(
-                f"skipping {name} ({ci + 1}/{len(configs)}), already cached at {model_path}",
-                flush=True,
-            )
-            continue
-        print(f"fitting {name} ({ci + 1}/{len(configs)})...", flush=True)
-        W, b = fit_layer(kind, param, Chat_tr, y_tr, args)
-        y_hat = np.argmax(Chat_te @ W.T + b, axis=1)
-        avg_support = float(np.mean(np.sum(W != 0, axis=1)))
+
+def _load_no_backbone(args: argparse.Namespace):
+    """no-backbone data loading: ground-truth concept annotations directly,
+    no probe. Returns everything _train's shared fit loop needs, plus the
+    results-CSV path/fieldnames (backbone caches models but writes no CSV)."""
+    if args.dataset == "celeba":
+        data = load_celeba(args.data_root or "datasets/CelebA")
+        concept_idx, target_idx = celeba_concept_columns(data, args.target)
+        is_train, is_test = data.split == 0, data.split == 2
+        C_tr, C_te = (
+            data.attrs[is_train][:, concept_idx],
+            data.attrs[is_test][:, concept_idx],
+        )
+        y_tr, y_te = data.attrs[is_train][:, target_idx].astype(int), data.attrs[
+            is_test
+        ][:, target_idx].astype(int)
+        groups: list[np.ndarray] = []
+        out_path = Path(args.out or f"results/celeba_{args.target.lower()}.csv")
+        cache_dir = Path(args.cache_dir or "models/celeba_no_backbone") / args.target
+        extra = {"target": args.target}
         print(
-            f"{name}: label F1={label_f1(y_te, y_hat):.3f}, avg concepts/class with nonzero weight={avg_support:.1f}",
+            f"target={args.target!r}  train={C_tr.shape[0]}, test={C_te.shape[0]}, concepts={len(concept_idx)}, "
+            f"train positive rate={y_tr.mean():.3f}",
             flush=True,
         )
-        model = TrainedCBM(
-            concept_probe=probe,
-            W=W,
-            b=b,
-            concept_groups=groups,
-            class_names=class_names,
-            attribute_names=attribute_names,
+    else:
+        loader, default_root = _NO_BACKBONE_DATASETS[args.dataset]
+        data = loader(args.data_root or default_root)
+        is_train = data.split_is_train
+        C_tr, C_te = data.concept_labels[is_train], data.concept_labels[~is_train]
+        y_tr, y_te = data.labels[is_train], data.labels[~is_train]
+        groups = data.attribute_groups
+        suffix = (
+            "" if args.dataset == "cub" else f"_{args.dataset}"
+        )  # preserve pre-existing CUB paths
+        out_path = Path(args.out or f"results/q1_no_backbone{suffix}.csv")
+        cache_dir = Path(args.cache_dir or f"models/no_backbone{suffix}")
+        extra = {}
+        print(
+            f"train={C_tr.shape[0]}, test={C_te.shape[0]}, concepts={C_tr.shape[1]}, "
+            f"classes={len(data.class_names)}",
+            flush=True,
         )
-        with open(model_path, "wb") as f:
-            pickle.dump(model, f)
-        print(f"  saved to {model_path}", flush=True)
+    return C_tr, C_te, y_tr, y_te, groups, cache_dir, out_path, extra
+
+
+def _train(args: argparse.Namespace) -> None:
+    """Shared driver for both regimes (args.backbone flag): load data, then
+    fit dense + the auto-picked (or explicit) Lasso/group-lasso sweep,
+    caching each config's model and reporting label F1 / support -- with
+    each regime's own cache payload and reporting (CSV vs TrainedCBM)."""
+    if args.backbone:
+        C_tr, C_te, y_tr, y_te, groups, cache_dir, probe, class_names, attribute_names = (
+            _load_backbone(args)
+        )
+    else:
+        C_tr, C_te, y_tr, y_te, groups, cache_dir, out_path, extra = _load_no_backbone(args)
+        fieldnames = list(extra) + [
+            "sparsity",
+            "label_f1",
+            "avg_nonzero_weights_per_class",
+            "global_concept_footprint",
+        ]
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        done = set()
+        if out_path.exists() and not args.refit:
+            with open(out_path, newline="") as f:
+                done = {r["sparsity"] for r in csv.DictReader(f)}
+            if done:
+                print(
+                    f"resuming: {len(done)} configs already in {out_path}: {sorted(done)}",
+                    flush=True,
+                )
+        else:
+            with open(out_path, "w", newline="") as f:
+                csv.DictWriter(f, fieldnames=fieldnames).writeheader()
+
+    lasso_lam, glasso_lam = _pick_lam(C_tr, y_tr, C_te, y_te, groups, args)
+    configs = build_configs(lasso_lam, glasso_lam)
+
+    for ci, (name, kind, param) in enumerate(configs):
+        model_path = cache_dir / f"{name}.pkl"
+        if args.backbone:
+            already_done = model_path.exists() and not args.refit
+            skip_msg = f"already cached at {model_path}"
+        else:
+            already_done = name in done
+            skip_msg = f"already in {out_path}"
+        if already_done:
+            print(f"[{ci + 1}/{len(configs)}] skipping {name}, {skip_msg}", flush=True)
+            continue
+        print(f"[{ci + 1}/{len(configs)}] fitting {name}...", flush=True)
+
+        if args.backbone:
+            W, b = fit_layer(kind, param, C_tr, y_tr, args)
+        else:
+            W, b = _fit_or_load_wb(model_path, kind, param, C_tr, y_tr, args)
+
+        y_hat = np.argmax(C_te @ W.T + b, axis=1)
+        lf1 = label_f1(y_te, y_hat)
+        avg_support = float(np.mean(np.sum(W != 0, axis=1)))
+        print(
+            f"{name:14s} F1={lf1:.3f}  avg support={avg_support:.1f}  "
+            f"global footprint={int(np.any(W != 0, axis=0).sum())}",
+            flush=True,
+        )
+
+        if args.backbone:
+            model = TrainedCBM(
+                concept_probe=probe,
+                W=W,
+                b=b,
+                concept_groups=groups,
+                class_names=class_names,
+                attribute_names=attribute_names,
+            )
+            with open(model_path, "wb") as f:
+                pickle.dump(model, f)
+            print(f"  saved to {model_path}", flush=True)
+        else:
+            row = {
+                **extra,
+                "sparsity": name,
+                "label_f1": lf1,
+                "avg_nonzero_weights_per_class": avg_support,
+                "global_concept_footprint": int(np.any(W != 0, axis=0).sum()),
+            }
+            with open(out_path, "a", newline="") as f:
+                csv.DictWriter(f, fieldnames=fieldnames).writerow(row)
+
+    if not args.backbone:
+        with open(out_path, newline="") as f:
+            n = len(list(csv.DictReader(f)))
+        print(f"\n{n} total rows in {out_path}", flush=True)
 
 
 def main() -> None:
@@ -525,10 +555,7 @@ def main() -> None:
             f"--backbone supports only {list(_BACKBONE_DATASETS)}, not {args.dataset!r}"
         )
 
-    if args.backbone:
-        _train_backbone(args)
-    else:
-        _train_no_backbone(args)
+    _train(args)
 
 
 if __name__ == "__main__":
