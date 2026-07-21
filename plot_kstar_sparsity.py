@@ -43,12 +43,12 @@ _OUT_DIR = Path("paper/figures")
 
 # (display name, kstar_sweep.csv dataset key, support-source csv)
 _DATASETS = [
-    ("CelebA", "celeba", "results/celeba_male.csv"),
-    ("CUB", "cub", "results/q1_no_backbone.csv"),
-    ("Zoo", "zoo", "results/q1_no_backbone_zoo.csv"),
-    ("Car Evaluation", "car", "results/q1_no_backbone_car.csv"),
-    ("Mushroom", "mushroom", "results/q1_no_backbone_mushroom.csv"),
-    ("Nursery", "nursery", "results/q1_no_backbone_nursery.csv"),
+    ("CelebA", "celeba", "results/celeba_no_backbone.csv"),
+    ("CUB", "cub", "results/cub_no_backbone.csv"),
+    ("Zoo", "zoo", "results/zoo_no_backbone.csv"),
+    ("Car Evaluation", "car", "results/car_no_backbone.csv"),
+    ("Mushroom", "mushroom", "results/mushroom_no_backbone.csv"),
+    ("Nursery", "nursery", "results/nursery_no_backbone.csv"),
 ]
 
 # (display name, kstar_sweep_backbone.csv dataset key, cached-models dir)

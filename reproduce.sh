@@ -4,7 +4,7 @@
 #
 #   Table 1 (dataset statistics)      -- computed inline (Phase 0)
 #   Table 2 (no-backbone k*)          -- results/kstar_sweep.csv
-#                                        + results/q1_no_backbone*.csv / celeba_male.csv
+#                                        + results/<dataset>_no_backbone.csv
 #   Table 3 (real-backbone k*)        -- results/kstar_sweep_backbone.csv
 #
 # The per-dataset --lasso-lam / --group-lasso-lam values below are the
@@ -97,5 +97,5 @@ uv run python plot_kstar_sparsity.py
 
 echo "### DONE. Tables:"
 echo "  Table 1 -> printed above (Phase 0)"
-echo "  Table 2 -> results/kstar_sweep.csv + results/q1_no_backbone*.csv, results/celeba_male.csv"
+echo "  Table 2 -> results/kstar_sweep.csv + results/<dataset>_no_backbone.csv"
 echo "  Table 3 -> results/kstar_sweep_backbone.csv"

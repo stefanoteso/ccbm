@@ -22,8 +22,8 @@ constant that can quietly go stale.
 The two regimes differ in what they cache and report:
   * no-backbone caches (W, b) tuples under models/no_backbone[_<ds>]/ (or
     models/celeba_no_backbone/<target>/) and writes label F1 / Support /
-    Footprint to results/q1_no_backbone[_<ds>].csv (or results/celeba_<t>.csv)
-    -- the paper's no-backbone table + the models sweep.py reads.
+    Footprint to results/<dataset>_no_backbone.csv -- the paper's
+    no-backbone table + the models sweep.py reads.
   * with-backbone caches TrainedCBM models under models/backbone_full/ (or
     models/celeba_backbone_full/<target>/) and prints concept F1.
 
@@ -80,6 +80,12 @@ _NO_BACKBONE_DATASETS = {
 }
 _BACKBONE_DATASETS = ("cub", "celeba")
 _CELEBA_TARGET = "Male"  # the only attribute anything in this codebase predicts from CelebA
+
+
+def _csv_path(dataset: str, backbone: bool) -> str:
+    """Default results-CSV path for a no-backbone run (--backbone writes no
+    CSV, only cached models -- see _load_backbone)."""
+    return f"results/{dataset}_{'backbone' if backbone else 'no_backbone'}.csv"
 
 
 def build_configs(lasso_lam, group_lasso_lam=()) -> list[tuple[str, str, float]]:
@@ -338,7 +344,8 @@ def _load_backbone(args: argparse.Namespace):
 def _load_no_backbone(args: argparse.Namespace):
     """no-backbone data loading: ground-truth concept annotations directly,
     no probe. Returns everything _train's shared fit loop needs, plus the
-    results-CSV path/fieldnames (backbone caches models but writes no CSV)."""
+    results-CSV path (results/<dataset>_no_backbone.csv by default; backbone
+    caches models but writes no CSV)."""
     if args.dataset == "celeba":
         data = load_celeba(args.data_root or "datasets/CelebA")
         concept_idx, target_idx = celeba_concept_columns(data, _CELEBA_TARGET)
@@ -351,7 +358,7 @@ def _load_no_backbone(args: argparse.Namespace):
             is_test
         ][:, target_idx].astype(int)
         groups: list[np.ndarray] = []
-        out_path = Path(args.out or f"results/celeba_{_CELEBA_TARGET.lower()}.csv")
+        out_path = Path(args.out or _csv_path(args.dataset, args.backbone))
         cache_dir = Path(args.cache_dir or "models/celeba_no_backbone") / _CELEBA_TARGET
         extra = {"target": _CELEBA_TARGET}
         print(
@@ -368,8 +375,8 @@ def _load_no_backbone(args: argparse.Namespace):
         groups = data.attribute_groups
         suffix = (
             "" if args.dataset == "cub" else f"_{args.dataset}"
-        )  # preserve pre-existing CUB paths
-        out_path = Path(args.out or f"results/q1_no_backbone{suffix}.csv")
+        )  # preserve pre-existing CUB model-cache paths
+        out_path = Path(args.out or _csv_path(args.dataset, args.backbone))
         cache_dir = Path(args.cache_dir or f"models/no_backbone{suffix}")
         extra = {}
         print(
