@@ -17,9 +17,21 @@
 # for CelebA, multi-hour). Set REFIT= to reuse cached models/probes instead of
 # refitting from scratch:  REFIT= ./reproduce.sh
 #
-# Usage:  ./reproduce.sh                  # fresh fit of every inference layer + probe
+# Datasets: cub, celeba, zoo, car, mushroom, nursery, derm7pt, wbcatt (see
+# ccbm.data.DATASETS/BACKBONE_DATASETS). Phase -1 below downloads everything
+# it can script; two datasets need a manual step it cannot automate:
+#   * CelebA needs the `kaggle` CLI configured with credentials (its own
+#     source is a Google-Drive share with no stable scriptable URL).
+#   * Derm7pt needs a registration form at derm.cs.sfu.ca (a username/
+#     password are emailed manually) -- there is no anonymous download.
+# Every later phase SKIPS a dataset gracefully (train.py/sweep.py raise
+# FileNotFoundError, caught per-dataset) if its data isn't present, so a
+# missing CelebA/Derm7pt doesn't block the rest of the pipeline.
+#
+# Usage:  ./reproduce.sh                  # download what's missing, then fit everything
 #         REFIT= ./reproduce.sh           # reuse any cached models, only (re)build CSVs
 #         WORKERS=64 ./reproduce.sh       # use 64 cores instead of the default 10
+#         SKIP_DOWNLOAD=1 ./reproduce.sh  # skip Phase -1 entirely
 
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -28,58 +40,197 @@ WORKERS="${WORKERS:-10}"
 TASKSET="taskset -c 0-$((WORKERS - 1))"
 REFIT="${REFIT---refit}"   # default: --refit (from scratch); `REFIT=` to reuse caches
 
+# --- Phase -1: download datasets (idempotent, skipped if already present) ---
+if [ -z "${SKIP_DOWNLOAD:-}" ]; then
+echo "### Phase -1: downloading datasets (skipped where already present) ###"
+
+# UCI sets: direct zip download, no auth needed.
+download_uci() {
+    local id="$1" slug="$2" dir="$3" marker="$4"
+    if [ -f "datasets/$dir/$marker" ]; then
+        echo "  datasets/$dir/$marker already present, skipping"
+        return
+    fi
+    echo "  downloading UCI $slug -> datasets/$dir/ ..."
+    mkdir -p "datasets/$dir"
+    if curl -sL --fail "https://archive.ics.uci.edu/static/public/$id/$slug.zip" -o "/tmp/$slug.zip"; then
+        unzip -oq "/tmp/$slug.zip" -d "datasets/$dir"
+        rm -f "/tmp/$slug.zip"
+    else
+        echo "  WARNING: download failed for $slug, skipping"
+    fi
+}
+download_uci 111 zoo zoo zoo.data
+download_uci 19 "car+evaluation" car_evaluation car.data
+download_uci 73 mushroom mushroom agaricus-lepiota.data
+download_uci 76 nursery nursery nursery.data
+
+# CUB-200-2011: direct tgz download (the archive's own top level already has
+# both "attributes.txt" and "CUB_200_2011/", matching ccbm.data.load_cub's
+# expected root/attributes.txt + root/CUB_200_2011/... layout as-is).
+if [ -f datasets/CUB_200_2011/attributes.txt ]; then
+    echo "  datasets/CUB_200_2011 already present, skipping"
+else
+    echo "  downloading CUB-200-2011 (~1.1GB)..."
+    mkdir -p datasets/CUB_200_2011
+    if curl -L --fail "https://data.caltech.edu/records/65de6-vp158/files/CUB_200_2011.tgz" -o /tmp/CUB_200_2011.tgz; then
+        tar xzf /tmp/CUB_200_2011.tgz -C datasets/CUB_200_2011
+        rm -f /tmp/CUB_200_2011.tgz
+    else
+        echo "  WARNING: CUB-200-2011 download failed, skipping"
+    fi
+fi
+
+# CelebA: Kaggle-mirrored (matches ccbm.data.load_celeba's expected CSV
+# layout) -- needs the kaggle CLI + credentials (~/.kaggle/kaggle.json), no
+# fully anonymous/scriptable source exists.
+if [ -f datasets/CelebA/list_attr_celeba.csv ]; then
+    echo "  datasets/CelebA already present, skipping"
+elif command -v kaggle >/dev/null 2>&1; then
+    echo "  downloading CelebA via kaggle CLI (this is large, be patient)..."
+    mkdir -p datasets/CelebA
+    if kaggle datasets download -d jessicali9530/celeba-dataset -p datasets/CelebA --unzip; then
+        # the kaggle mirror sometimes double-nests img_align_celeba/img_align_celeba/
+        if [ -d datasets/CelebA/img_align_celeba/img_align_celeba ]; then
+            mv datasets/CelebA/img_align_celeba/img_align_celeba/* datasets/CelebA/img_align_celeba/
+            rmdir datasets/CelebA/img_align_celeba/img_align_celeba
+        fi
+    else
+        echo "  WARNING: kaggle download failed, skipping"
+    fi
+else
+    echo "  MANUAL STEP for CelebA: pip install kaggle, set up ~/.kaggle/kaggle.json, then:"
+    echo "    kaggle datasets download -d jessicali9530/celeba-dataset -p datasets/CelebA --unzip"
+    echo "  skipping for now."
+fi
+
+# WBCAtt: attribute CSVs are directly wget-able (MIT licensed, from
+# github.com/apple2373/wbcatt); images are a separate ~280MB Mendeley zip
+# whose top-level folder is already "PBC_dataset_normal_DIB/", matching the
+# CSVs' `path` column as-is when unzipped straight into datasets/WBCAtt/.
+if [ -f datasets/WBCAtt/pbc_attr_v1_train.csv ]; then
+    echo "  datasets/WBCAtt attribute CSVs already present, skipping"
+else
+    echo "  downloading WBCAtt attribute CSVs..."
+    mkdir -p datasets/WBCAtt
+    for split in train val test; do
+        curl -sL --fail \
+            "https://raw.githubusercontent.com/apple2373/wbcatt/main/submission/pbc_attr_v1_${split}.csv" \
+            -o "datasets/WBCAtt/pbc_attr_v1_${split}.csv" \
+            || echo "  WARNING: failed to download pbc_attr_v1_${split}.csv"
+    done
+fi
+if [ -d datasets/WBCAtt/PBC_dataset_normal_DIB ]; then
+    echo "  datasets/WBCAtt images already present, skipping"
+else
+    echo "  downloading WBCAtt images (~280MB, from Mendeley)..."
+    if curl -L --fail \
+        "https://data.mendeley.com/public-files/datasets/snkd93bnjr/files/2fc38728-2ae7-4a62-a857-032af82334c3/file_downloaded" \
+        -o /tmp/PBC_dataset_normal_DIB.zip; then
+        unzip -oq /tmp/PBC_dataset_normal_DIB.zip -d datasets/WBCAtt
+        rm -f /tmp/PBC_dataset_normal_DIB.zip
+    else
+        echo "  WARNING: WBCAtt image download failed, skipping"
+    fi
+fi
+
+# Derm7pt: no scriptable/anonymous download -- derm.cs.sfu.ca emails a
+# username/password after a manual form submission.
+if [ -f datasets/Derm7pt/meta/meta.csv ]; then
+    echo "  datasets/Derm7pt already present, skipping"
+else
+    echo "  MANUAL STEP for Derm7pt (no automated download exists):"
+    echo "    1. Submit the password request form at https://derm.cs.sfu.ca/Download.html"
+    echo "    2. Once you receive the emailed credentials, download release_v0 and unzip it"
+    echo "       so that datasets/Derm7pt/meta/meta.csv exists."
+    echo "  skipping for now -- later phases will skip Derm7pt too."
+fi
+
+echo
+fi  # SKIP_DOWNLOAD
+
 # --- Phase 0: Table 1 (dataset statistics) -----------------------------------
 echo "### Phase 0: Table 1 -- dataset statistics ###"
 uv run python - <<'PY'
-from ccbm.data import (load_cub, load_celeba, load_zoo, load_car_evaluation,
-                       load_mushroom, load_nursery)
+from ccbm.data import DATASETS
 import numpy as np
 
 def row(name, n_classes, n_concepts, n_categ, n_tr, n_val, n_te):
     print(f"{name:15s} classes={n_classes:4d}  concepts={n_concepts:4d}  categorical={n_categ:3d}  "
           f"train={n_tr:7d}  val={n_val:6d}  test={n_te:6d}")
 
-d = load_cub("datasets/CUB_200_2011")
-tr = int((d.split == 0).sum())
-row("CUB", len(d.class_names), d.concept_labels.shape[1], len(d.attribute_groups), tr, 0, len(d.labels) - tr)
-
-d = load_celeba("datasets/CelebA")
-row("CelebA", 2, d.concept_labels.shape[1], 0,
-    int((d.split == 0).sum()), int((d.split == 1).sum()), int((d.split == 2).sum()))
-
-for name, loader, root in [("Zoo", load_zoo, "datasets/zoo"),
-                           ("Car Evaluation", load_car_evaluation, "datasets/car_evaluation"),
-                           ("Mushroom", load_mushroom, "datasets/mushroom"),
-                           ("Nursery", load_nursery, "datasets/nursery")]:
-    d = loader(root)
-    tr = int((d.split == 0).sum())
-    row(name, len(np.unique(d.labels)), d.concept_labels.shape[1], len(d.attribute_groups),
-        tr, 0, len(d.labels) - tr)
+for name, key in [("CUB", "cub"), ("CelebA", "celeba"), ("Zoo", "zoo"),
+                   ("Car Evaluation", "car"), ("Mushroom", "mushroom"),
+                   ("Nursery", "nursery"), ("Derm7pt", "derm7pt"), ("WBCAtt", "wbcatt")]:
+    loader, root = DATASETS[key]
+    try:
+        d = loader(root)
+    except (FileNotFoundError, NotADirectoryError) as e:
+        print(f"{name:15s} (skipped: {e})")
+        continue
+    row(name, len(d.class_names), d.concept_labels.shape[1], len(d.attribute_groups),
+        int((d.split == 0).sum()), int((d.split == 1).sum()), int((d.split == 2).sum()))
 PY
 
 # --- Phase 1: CLIP features (needed for the real-backbone table only) --------
-echo "### Phase 1: CLIP feature extraction (skipped if already cached) ###"
+echo "### Phase 1: CLIP feature extraction (skipped if already cached, or if the dataset's images aren't present) ###"
 CLIP_MODEL="ViT-L-14-quickgelu"   # or ConvNext-Base; see embed.py's MODELS
 DEVICE="cpu"                      # or cuda
 ACCEL="cpu"                       # or gpu; must match DEVICE (see pyproject.toml's cpu/gpu extras)
-[ -f features/cub_clip.npz ]    || $TASKSET uv run --extra features --extra "$ACCEL" python embed.py --dataset cub    --model "$CLIP_MODEL" --device "$DEVICE"
-[ -f features/celeba_clip.npz ] || $TASKSET uv run --extra features --extra "$ACCEL" python embed.py --dataset celeba --model "$CLIP_MODEL" --device "$DEVICE"
+
+extract_features() {
+    local dataset="$1" data_dir="$2" marker="$3"
+    if [ -f "features/${dataset}_clip.npz" ]; then
+        return
+    fi
+    if [ ! -f "datasets/$data_dir/$marker" ]; then
+        echo "  (skipping $dataset CLIP extraction -- datasets/$data_dir/$marker not present)"
+        return
+    fi
+    $TASKSET uv run --extra features --extra "$ACCEL" python embed.py \
+        --dataset "$dataset" --model "$CLIP_MODEL" --device "$DEVICE"
+}
+extract_features cub CUB_200_2011 attributes.txt
+extract_features celeba CelebA list_attr_celeba.csv
+extract_features derm7pt Derm7pt meta/meta.csv
+extract_features wbcatt WBCAtt PBC_dataset_normal_DIB
 
 # --- Phase 2: no-backbone inference layers (Table 2 Support/Footprint + models)
-echo "### Phase 2: no-backbone inference layers ###"
-$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset cub
-$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset zoo
-$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset car
-$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset mushroom
-$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset nursery
-$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset celeba
+echo "### Phase 2: no-backbone inference layers (skipped per-dataset if its data isn't present) ###"
+train_no_backbone() {
+    local dataset="$1" data_dir="$2" marker="$3"
+    if [ ! -f "datasets/$data_dir/$marker" ]; then
+        echo "  (skipping $dataset -- datasets/$data_dir/$marker not present)"
+        return
+    fi
+    $TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset "$dataset"
+}
+train_no_backbone cub CUB_200_2011 attributes.txt
+train_no_backbone zoo zoo zoo.data
+train_no_backbone car car_evaluation car.data
+train_no_backbone mushroom mushroom agaricus-lepiota.data
+train_no_backbone nursery nursery nursery.data
+train_no_backbone celeba CelebA list_attr_celeba.csv
+train_no_backbone derm7pt Derm7pt meta/meta.csv
+train_no_backbone wbcatt WBCAtt pbc_attr_v1_train.csv
 
 # --- Phase 3: real-backbone concept probe + inference layers (Table 3 models) -
-echo "### Phase 3: real-backbone concept probe + inference layers ###"
-$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --backbone --dataset cub
-$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --backbone --dataset celeba
+echo "### Phase 3: real-backbone concept probe + inference layers (skipped per-dataset if its features aren't present) ###"
+train_backbone() {
+    local dataset="$1"
+    if [ ! -f "features/${dataset}_clip.npz" ]; then
+        echo "  (skipping --backbone $dataset -- features/${dataset}_clip.npz not present)"
+        return
+    fi
+    $TASKSET uv run python train.py $REFIT --workers "$WORKERS" --backbone --dataset "$dataset"
+}
+train_backbone cub
+train_backbone celeba
+train_backbone derm7pt
+train_backbone wbcatt
 
 # --- Phase 4: k*/grow-shrink sweeps (Table 2 + Table 3 k* columns) -----------
+# sweep.py skips any dataset whose models/features aren't present, per-dataset.
 echo "### Phase 4: k*/grow-shrink sweeps ###"
 $TASKSET uv run python sweep.py --workers "$WORKERS"             # -> results/kstar_sweep.csv          (Table 2)
 $TASKSET uv run python sweep.py --workers "$WORKERS" --backbone  # -> results/kstar_sweep_backbone.csv (Table 3)
