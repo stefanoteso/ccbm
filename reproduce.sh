@@ -174,38 +174,46 @@ PY
 
 # --- Phase 1: CLIP features (needed for the real-backbone table only) --------
 echo "### Phase 1: CLIP feature extraction (skipped if already cached, or if the dataset's images aren't present) ###"
-# ViT-L-14-quickgelu (OpenAI's original weights, via open_clip) is what
-# every reported result/table uses; ConvNext-Base (LAION-trained, also via
-# open_clip -- see embed.py) is reserved for the natural-CAXp outer-
-# approximation work and not extracted by this loop -- run embed.py for it
-# manually if/when needed.
+# ViT-L-14-quickgelu (OpenAI's original weights) is what every reported
+# result/table uses (Phase 3 below only reads this one -- see
+# ccbm.features.DEFAULT_CLIP_MODEL). ConvNext-Base (LAION-trained) is for
+# the future natural-CAXp outer-approximation work; extracted here too
+# (both go through open_clip -- see embed.py) purely so it's ready in
+# advance and this script doesn't need a second full run later.
 CLIP_MODEL="ViT-L-14-quickgelu"
 CLIP_MODEL_SLUG="vit-l-14-quickgelu"  # must match ccbm.features.feature_path's model.lower()
+CONVNEXT_MODEL="ConvNext-Base"
+CONVNEXT_MODEL_SLUG="convnext-base"
 DEVICE="cpu"                      # or cuda
 ACCEL="cpu"                       # or gpu; must match DEVICE (see pyproject.toml's cpu/gpu extras)
 
 extract_features() {
-    local dataset="$1" data_dir="$2" marker="$3"
-    if [ -f "features/${dataset}_${CLIP_MODEL_SLUG}_clip.npz" ]; then
+    local dataset="$1" data_dir="$2" marker="$3" model="$4" model_slug="$5"
+    if [ -f "features/${dataset}_${model_slug}_clip.npz" ]; then
         return
     fi
-    if [ ! -f "datasets/$data_dir/$marker" ]; then
-        echo "  (skipping $dataset CLIP extraction -- datasets/$data_dir/$marker not present)"
+    # -e (not -f): some markers are directories (e.g. WBCAtt's image folder).
+    if [ ! -e "datasets/$data_dir/$marker" ]; then
+        echo "  (skipping $dataset/$model CLIP extraction -- datasets/$data_dir/$marker not present)"
         return
     fi
     $TASKSET uv run --extra features --extra "$ACCEL" python embed.py \
-        --dataset "$dataset" --model "$CLIP_MODEL" --device "$DEVICE"
+        --dataset "$dataset" --model "$model" --device "$DEVICE"
 }
-extract_features cub CUB_200_2011 attributes.txt
-extract_features celeba CelebA list_attr_celeba.csv
-extract_features derm7pt Derm7pt meta/meta.csv
-extract_features wbcatt WBCAtt PBC_dataset_normal_DIB
+extract_features cub CUB_200_2011 attributes.txt "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
+extract_features cub CUB_200_2011 attributes.txt "$CONVNEXT_MODEL" "$CONVNEXT_MODEL_SLUG"
+extract_features celeba CelebA list_attr_celeba.csv "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
+extract_features celeba CelebA list_attr_celeba.csv "$CONVNEXT_MODEL" "$CONVNEXT_MODEL_SLUG"
+extract_features derm7pt Derm7pt meta/meta.csv "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
+extract_features derm7pt Derm7pt meta/meta.csv "$CONVNEXT_MODEL" "$CONVNEXT_MODEL_SLUG"
+extract_features wbcatt WBCAtt PBC_dataset_normal_DIB "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
+extract_features wbcatt WBCAtt PBC_dataset_normal_DIB "$CONVNEXT_MODEL" "$CONVNEXT_MODEL_SLUG"
 
 # --- Phase 2: no-backbone inference layers (Table 2 Support/Footprint + models)
 echo "### Phase 2: no-backbone inference layers (skipped per-dataset if its data isn't present) ###"
 train_no_backbone() {
     local dataset="$1" data_dir="$2" marker="$3"
-    if [ ! -f "datasets/$data_dir/$marker" ]; then
+    if [ ! -e "datasets/$data_dir/$marker" ]; then
         echo "  (skipping $dataset -- datasets/$data_dir/$marker not present)"
         return
     fi
