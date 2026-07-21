@@ -41,6 +41,7 @@ from ccbm.features import load_features
 from ccbm.model import concept_f1_categorical, label_f1
 from ccbm.paths import model_dir
 
+_N_SAMPLE = 1000  # per-dataset test-instance subsample size, both regimes
 _GROW_SHRINK_SEEDS = ("weight", "activation", "product")
 # CUB no-backbone is trimmed to the 8 configs shown in the paper's table; every other
 # dataset uses all of its cached configs.
@@ -163,6 +164,9 @@ def _sweep_no_backbone(
         with open(pkl, "rb") as f:
             W, b = pickle.load(f)
         y_hat = np.argmax(C_te @ W.T + b, axis=1)
+        # Fresh rng per config (fixed seed 0): every config draws the SAME
+        # subsample of the (per-dataset, config-invariant) test set, so
+        # within-dataset comparisons across configs are paired.
         idx = np.random.default_rng(0).choice(
             len(y_hat), size=min(n_sample, len(y_hat)), replace=False
         )
@@ -189,28 +193,30 @@ def _no_backbone_all(workers: int) -> dict[str, list[dict]]:
         return d.concept_labels[keep], d.labels[keep], (d.split == 0)[keep], d.attribute_groups
 
     # sorted fastest -> slowest (by concept/group count, the main cost driver).
+    # n_sample=_N_SAMPLE throughout; _sweep_no_backbone caps it at the actual
+    # test-set size (e.g. Zoo's 21), so this is safe even for tiny datasets.
     return {
         "celeba": _sweep_no_backbone(
-            "CelebA", lambda: tab("celeba"), model_dir("celeba", backbone=False), 500,
+            "CelebA", lambda: tab("celeba"), model_dir("celeba", backbone=False), _N_SAMPLE,
             workers=workers,
         ),
         "zoo": _sweep_no_backbone(
-            "Zoo", lambda: tab("zoo"), model_dir("zoo", backbone=False), 21, workers=workers
+            "Zoo", lambda: tab("zoo"), model_dir("zoo", backbone=False), _N_SAMPLE, workers=workers
         ),
         "car": _sweep_no_backbone(
-            "Car Eval", lambda: tab("car"), model_dir("car", backbone=False), 250,
+            "Car Eval", lambda: tab("car"), model_dir("car", backbone=False), _N_SAMPLE,
             workers=workers,
         ),
         "nursery": _sweep_no_backbone(
-            "Nursery", lambda: tab("nursery"), model_dir("nursery", backbone=False), 250,
+            "Nursery", lambda: tab("nursery"), model_dir("nursery", backbone=False), _N_SAMPLE,
             workers=workers,
         ),
         "mushroom": _sweep_no_backbone(
-            "Mushroom", lambda: tab("mushroom"), model_dir("mushroom", backbone=False), 250,
+            "Mushroom", lambda: tab("mushroom"), model_dir("mushroom", backbone=False), _N_SAMPLE,
             workers=workers,
         ),
         "cub": _sweep_no_backbone(
-            "CUB", lambda: tab("cub"), model_dir("cub", backbone=False), 100,
+            "CUB", lambda: tab("cub"), model_dir("cub", backbone=False), _N_SAMPLE,
             configs=_CUB_TABLE2_CONFIGS, workers=workers,
         ),
     }
@@ -233,7 +239,6 @@ def _sweep_backbone(
     Z_te, y_te = load_test_features_and_labels(feat)
     C_true_te = _test_concept_ground_truth(feat)
 
-    rng = np.random.default_rng(seed)
     rows = []
     for config in _list_configs(cache_dir):
         with open(Path(cache_dir) / f"{config}.pkl", "rb") as f:
@@ -253,7 +258,11 @@ def _sweep_backbone(
             f"  [{name}/{config}] label_f1={lf1:.3f} concept_f1={cf1:.3f}", flush=True
         )
 
-        idx = rng.choice(
+        # Fresh rng per config (same seed): every config draws the SAME
+        # subsample of the (per-dataset, config-invariant) test set, so
+        # within-dataset comparisons across configs are paired -- same
+        # pattern as _sweep_no_backbone above.
+        idx = np.random.default_rng(seed).choice(
             len(y_hat_te), size=min(n_sample, len(y_hat_te)), replace=False
         )
         row = run(
@@ -278,14 +287,14 @@ def _backbone_all(workers: int) -> dict[str, list[dict]]:
             "CelebA",
             "features/celeba_clip.npz",
             model_dir("celeba", backbone=True),
-            500,
+            _N_SAMPLE,
             workers=workers,
         ),
         "cub": _sweep_backbone(
             "CUB",
             "features/cub_clip.npz",
             model_dir("cub", backbone=True),
-            100,
+            _N_SAMPLE,
             workers=workers,
         ),
     }

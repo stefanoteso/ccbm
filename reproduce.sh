@@ -7,24 +7,25 @@
 #                                        + results/<dataset>_no_backbone.csv
 #   Table 3 (real-backbone k*)        -- results/kstar_sweep_backbone.csv
 #
-# The per-dataset --lasso-lam / --group-lasso-lam values below are the
-# F1-anchored sparsity levels the paper reports, pinned explicitly here for a
-# faithful reproduction rather than left to train.py's own auto anchor search
-# (which would re-derive a similar but not necessarily identical grid). Both
-# flags share the same "larger lambda = sparser" convention.
+# --lasso-lam / --group-lasso-lam are left unset below, so train.py's own
+# auto anchor search (_pick_lam) picks the F1-anchored sparsity grid inline
+# against each run's actual training data -- see train.py's module docstring.
 #
-# Heavy compute is capped at 10 of 12 cores (taskset -c 0-9). CLIP feature
+# Heavy compute uses WORKERS cores (taskset + train.py/sweep.py's --workers;
+# default 10, set e.g. WORKERS=64 on a bigger machine). CLIP feature
 # extraction is skipped when the .npz already exists (it is deterministic and,
 # for CelebA, multi-hour). Set REFIT= to reuse cached models/probes instead of
 # refitting from scratch:  REFIT= ./reproduce.sh
 #
-# Usage:  ./reproduce.sh        # fresh fit of every inference layer + probe
-#         REFIT= ./reproduce.sh # reuse any cached models, only (re)build CSVs
+# Usage:  ./reproduce.sh                  # fresh fit of every inference layer + probe
+#         REFIT= ./reproduce.sh           # reuse any cached models, only (re)build CSVs
+#         WORKERS=64 ./reproduce.sh       # use 64 cores instead of the default 10
 
 set -euo pipefail
 cd "$(dirname "$0")"
 
-TASKSET="taskset -c 0-9"
+WORKERS="${WORKERS:-10}"
+TASKSET="taskset -c 0-$((WORKERS - 1))"
 REFIT="${REFIT---refit}"   # default: --refit (from scratch); `REFIT=` to reuse caches
 
 # --- Phase 0: Table 1 (dataset statistics) -----------------------------------
@@ -66,30 +67,22 @@ ACCEL="cpu"                       # or gpu; must match DEVICE (see pyproject.tom
 
 # --- Phase 2: no-backbone inference layers (Table 2 Support/Footprint + models)
 echo "### Phase 2: no-backbone inference layers ###"
-$TASKSET uv run python train.py $REFIT --dataset cub \
-    --lasso-lam 1.0 10.0 --group-lasso-lam 0.001 0.003 0.01 0.02 0.03
-$TASKSET uv run python train.py $REFIT --dataset zoo \
-    --lasso-lam 0.333 1.0 3.33 10.0 33.3
-$TASKSET uv run python train.py $REFIT --dataset car \
-    --lasso-lam 10.0 33.3 --group-lasso-lam 0.01 0.03 0.05
-$TASKSET uv run python train.py $REFIT --dataset mushroom \
-    --lasso-lam 33.3 100.0 333.0 1000.0 --group-lasso-lam 0.01 0.05 0.1 0.2
-$TASKSET uv run python train.py $REFIT --dataset nursery \
-    --lasso-lam 0.333 10.0 333.0 --group-lasso-lam 0.001 0.03
-$TASKSET uv run python train.py $REFIT --dataset celeba \
-    --lasso-lam 10000.0 3330.0 1000.0 333.0 100.0 33.3 10.0 1.0
+$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset cub
+$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset zoo
+$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset car
+$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset mushroom
+$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset nursery
+$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset celeba
 
 # --- Phase 3: real-backbone concept probe + inference layers (Table 3 models) -
 echo "### Phase 3: real-backbone concept probe + inference layers ###"
-$TASKSET uv run python train.py $REFIT --backbone --dataset cub \
-    --lasso-lam 10.0 6.67 5.0 3.33 2.5 1.43 1.0 --group-lasso-lam 0.001 0.003 0.01 0.02
-$TASKSET uv run python train.py $REFIT --backbone --dataset celeba \
-    --lasso-lam 10000.0 3330.0 1000.0 333.0 100.0 33.3 10.0 3.33 1.0
+$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --backbone --dataset cub
+$TASKSET uv run python train.py $REFIT --workers "$WORKERS" --backbone --dataset celeba
 
 # --- Phase 4: k*/grow-shrink sweeps (Table 2 + Table 3 k* columns) -----------
 echo "### Phase 4: k*/grow-shrink sweeps ###"
-$TASKSET uv run python sweep.py             # -> results/kstar_sweep.csv          (Table 2)
-$TASKSET uv run python sweep.py --backbone  # -> results/kstar_sweep_backbone.csv (Table 3)
+$TASKSET uv run python sweep.py --workers "$WORKERS"             # -> results/kstar_sweep.csv          (Table 2)
+$TASKSET uv run python sweep.py --workers "$WORKERS" --backbone  # -> results/kstar_sweep_backbone.csv (Table 3)
 
 # --- Phase 5: sparsity plots -------------------------------------------------
 echo "### Phase 5: plots -> paper/figures/kstar_*.pdf ###"
