@@ -23,6 +23,15 @@ Usage:
 
 from __future__ import annotations
 
+import os
+
+# See train.py's identical block for why: force single-threaded BLAS before
+# numpy is imported anywhere, so `run()`'s ProcessPoolExecutor workers below
+# don't each spawn their own C-core-wide BLAS thread pool (oversubscription
+# that can look like a hang on many-core machines).
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
 import argparse
 import csv
 import pickle

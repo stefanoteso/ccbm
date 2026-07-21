@@ -38,6 +38,23 @@ Usage:
 
 from __future__ import annotations
 
+import os
+
+# Force single-threaded BLAS *before* numpy is imported anywhere (BLAS
+# libraries read these once, at first use). _pick_lam below runs up to
+# `--workers` fits CONCURRENTLY via ProcessPoolExecutor; each fit is only
+# single-instruction-stream parallel (one job per process), but numpy's
+# underlying BLAS (OpenBLAS/MKL) defaults to grabbing every visible core for
+# each individual matmul. Left unset, N worker processes each spawn their
+# own C-core-wide BLAS thread pool -- e.g. 17 jobs x 64 threads on a 64-core
+# machine -- causing catastrophic oversubscription/thrashing that can look
+# like a hang (this is what actually produced a real KeyboardInterrupt-
+# during-_pick_lam report on a 64-core/GPU machine, not a code exception).
+# setdefault, not overwrite: respects an explicit override from the caller's
+# own environment.
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
 import argparse
 import csv
 import pickle
