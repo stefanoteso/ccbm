@@ -31,14 +31,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ccbm.data import (
-    load_car_evaluation,
-    load_celeba,
-    load_cub,
-    load_mushroom,
-    load_nursery,
-    load_zoo,
-)
+from ccbm.data import DATASETS
 from ccbm.experiments import (
     grow_shrink_best_seed,
     load_test_features_and_labels,
@@ -46,6 +39,7 @@ from ccbm.experiments import (
 )
 from ccbm.features import load_features
 from ccbm.model import concept_f1_categorical, label_f1
+from ccbm.paths import model_dir
 
 _GROW_SHRINK_SEEDS = ("weight", "activation", "product")
 # CUB no-backbone is trimmed to the 8 configs shown in the paper's table; every other
@@ -188,61 +182,36 @@ def _sweep_no_backbone(
 
 
 def _no_backbone_all(workers: int) -> dict[str, list[dict]]:
-    def tab(loader, root):
+    def tab(key: str):
+        loader, root = DATASETS[key]
         d = loader(root)
-        return d.concept_labels, d.labels, d.split == 0, d.attribute_groups
-
-    def celeba():
-        d = load_celeba("datasets/CelebA")
-        keep = d.split != 1  # exclude val
-        return (
-            d.concept_labels[keep],
-            d.labels[keep],
-            (d.split == 0)[keep],
-            d.attribute_groups,
-        )
+        keep = d.split != 1  # exclude val (a no-op for datasets with none, e.g. all but CelebA)
+        return d.concept_labels[keep], d.labels[keep], (d.split == 0)[keep], d.attribute_groups
 
     # sorted fastest -> slowest (by concept/group count, the main cost driver).
-    # Cache dirs follow train.py's _model_dir convention: models/<dataset>_no_backbone.
     return {
         "celeba": _sweep_no_backbone(
-            "CelebA", celeba, "models/celeba_no_backbone", 500, workers=workers
-        ),
-        "zoo": _sweep_no_backbone(
-            "Zoo",
-            lambda: tab(load_zoo, "datasets/zoo"),
-            "models/zoo_no_backbone",
-            21,
+            "CelebA", lambda: tab("celeba"), model_dir("celeba", backbone=False), 500,
             workers=workers,
         ),
+        "zoo": _sweep_no_backbone(
+            "Zoo", lambda: tab("zoo"), model_dir("zoo", backbone=False), 21, workers=workers
+        ),
         "car": _sweep_no_backbone(
-            "Car Eval",
-            lambda: tab(load_car_evaluation, "datasets/car_evaluation"),
-            "models/car_no_backbone",
-            250,
+            "Car Eval", lambda: tab("car"), model_dir("car", backbone=False), 250,
             workers=workers,
         ),
         "nursery": _sweep_no_backbone(
-            "Nursery",
-            lambda: tab(load_nursery, "datasets/nursery"),
-            "models/nursery_no_backbone",
-            250,
+            "Nursery", lambda: tab("nursery"), model_dir("nursery", backbone=False), 250,
             workers=workers,
         ),
         "mushroom": _sweep_no_backbone(
-            "Mushroom",
-            lambda: tab(load_mushroom, "datasets/mushroom"),
-            "models/mushroom_no_backbone",
-            250,
+            "Mushroom", lambda: tab("mushroom"), model_dir("mushroom", backbone=False), 250,
             workers=workers,
         ),
         "cub": _sweep_no_backbone(
-            "CUB",
-            lambda: tab(load_cub, "datasets/CUB_200_2011"),
-            "models/cub_no_backbone",
-            100,
-            configs=_CUB_TABLE2_CONFIGS,
-            workers=workers,
+            "CUB", lambda: tab("cub"), model_dir("cub", backbone=False), 100,
+            configs=_CUB_TABLE2_CONFIGS, workers=workers,
         ),
     }
 
@@ -303,20 +272,19 @@ def _sweep_backbone(
 
 
 def _backbone_all(workers: int) -> dict[str, list[dict]]:
-    # CelebA first (no groups, cheap); CUB last (group-aware, expensive). Cache
-    # dirs follow train.py's _model_dir convention: models/<dataset>_backbone.
+    # CelebA first (no groups, cheap); CUB last (group-aware, expensive).
     return {
         "celeba": _sweep_backbone(
             "CelebA",
             "features/celeba_clip.npz",
-            "models/celeba_backbone",
+            model_dir("celeba", backbone=True),
             500,
             workers=workers,
         ),
         "cub": _sweep_backbone(
             "CUB",
             "features/cub_clip.npz",
-            "models/cub_backbone",
+            model_dir("cub", backbone=True),
             100,
             workers=workers,
         ),

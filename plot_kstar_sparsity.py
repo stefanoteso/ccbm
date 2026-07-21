@@ -38,24 +38,26 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from ccbm.adapter import TrainedCBM  # noqa: F401 -- needed so pickle.load can resolve it
+from ccbm.paths import csv_path, model_dir
 
 _OUT_DIR = Path("paper/figures")
 
 # (display name, kstar_sweep.csv dataset key, support-source csv)
 _DATASETS = [
-    ("CelebA", "celeba", "results/celeba_no_backbone.csv"),
-    ("CUB", "cub", "results/cub_no_backbone.csv"),
-    ("Zoo", "zoo", "results/zoo_no_backbone.csv"),
-    ("Car Evaluation", "car", "results/car_no_backbone.csv"),
-    ("Mushroom", "mushroom", "results/mushroom_no_backbone.csv"),
-    ("Nursery", "nursery", "results/nursery_no_backbone.csv"),
+    (name, key, csv_path(key, backbone=False))
+    for name, key in [
+        ("CelebA", "celeba"),
+        ("CUB", "cub"),
+        ("Zoo", "zoo"),
+        ("Car Evaluation", "car"),
+        ("Mushroom", "mushroom"),
+        ("Nursery", "nursery"),
+    ]
 ]
 
-# (display name, kstar_sweep_backbone.csv dataset key, cached-models dir --
-# models/<dataset>_backbone, same convention train.py/sweep.py use)
+# (display name, kstar_sweep_backbone.csv dataset key, cached-models dir)
 _BACKBONE_DATASETS = [
-    ("CUB", "cub", "models/cub_backbone"),
-    ("CelebA", "celeba", "models/celeba_backbone"),
+    (name, key, model_dir(key, backbone=True)) for name, key in [("CUB", "cub"), ("CelebA", "celeba")]
 ]
 
 _STRATEGY_TITLE = {"lasso": "Lasso", "glasso": "Group Lasso"}

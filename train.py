@@ -8,10 +8,11 @@ Datasets:
   * with-backbone: cub, celeba.
 
 CUB has one-hot-grouped attributes (per ccbm.data.load_cub), so both per-class
-L1 and group-lasso variants apply. CelebA predicts "Male" (_CELEBA_TARGET,
-hardwired -- the only attribute anything in this codebase predicts from it)
-from the other 39 independent (ungrouped) attributes: no groups, so no
-group-lasso sweep. The UCI sets follow CUB's grouped/tabular shape.
+L1 and group-lasso variants apply. CelebA predicts "Male" (hardwired as
+ccbm.data.load_celeba's default `target` -- the only attribute anything in
+this codebase predicts from it) from the other 39 independent (ungrouped)
+attributes: no groups, so no group-lasso sweep. The UCI sets follow CUB's
+grouped/tabular shape.
 
 Unless --lasso-lam/--group-lasso-lam is given explicitly, the lambda grid for
 each is auto-picked (_pick_lam) via an inline F1-degradation anchor search
@@ -21,7 +22,7 @@ constant that can quietly go stale.
 
 The two regimes differ in what they cache and report (model dirs and CSV
 paths both follow the same ${dataset}_${no_backbone|backbone} convention --
-see _model_dir/_csv_path):
+see ccbm.paths.model_dir/csv_path):
   * no-backbone caches (W, b) tuples under models/<dataset>_no_backbone/ and
     writes label F1 / Support / Footprint to results/<dataset>_no_backbone.csv
     -- the paper's no-backbone table + the models sweep.py reads.
@@ -47,17 +48,11 @@ from typing import Callable
 import numpy as np
 
 from ccbm.adapter import TrainedCBM
-from ccbm.data import (
-    load_car_evaluation,
-    load_celeba,
-    load_cub,
-    load_mushroom,
-    load_nursery,
-    load_zoo,
-)
+from ccbm.data import DATASETS as _DATASETS
 from ccbm.features import load_features
 from ccbm.group_lasso import fit_group_lasso_layer
 from ccbm.model import concept_f1, fit_concept_probe, fit_inference_layer, label_f1
+from ccbm.paths import csv_path, model_dir
 
 # Coarse log-grids for the Lasso/group-lasso F1-degradation anchor search
 # (pick_sparsity_anchors/find_sparsity_anchors below), used by _pick_lam
@@ -67,38 +62,7 @@ from ccbm.model import concept_f1, fit_concept_probe, fit_inference_layer, label
 LASSO_SCAN_GRID = [0.333, 1.0, 3.33, 10.0, 33.3, 100.0, 333.0, 1000.0]
 GLASSO_SCAN_GRID = [0.001, 0.003, 0.01, 0.02, 0.03, 0.05, 0.1, 0.2]
 
-# All datasets: (loader, default data-root). Every loader returns the same
-# ccbm.data.Data schema, so both _load_no_backbone and _load_backbone can
-# dispatch on this one dict regardless of dataset. Lasso/group-lasso lambda
-# grids are no longer hardcoded here -- see _pick_lam, which auto-picks them
-# (an F1-degradation anchor search, run inline) whenever --lasso-lam/
-# --group-lasso-lam isn't given explicitly, so the grid can't go stale
-# relative to the CURRENT training setup.
-_DATASETS = {
-    "cub": (load_cub, "datasets/CUB_200_2011"),
-    "celeba": (load_celeba, "datasets/CelebA"),
-    "zoo": (load_zoo, "datasets/zoo"),
-    "car": (load_car_evaluation, "datasets/car_evaluation"),
-    "mushroom": (load_mushroom, "datasets/mushroom"),
-    "nursery": (load_nursery, "datasets/nursery"),
-}
 _BACKBONE_DATASETS = ("cub", "celeba")
-_CELEBA_TARGET = "Male"  # the only attribute anything in this codebase predicts from CelebA
-
-
-def _csv_path(dataset: str, backbone: bool) -> str:
-    """Default results-CSV path for a no-backbone run (--backbone writes no
-    CSV, only cached models -- see _load_backbone)."""
-    return f"results/{dataset}_{'backbone' if backbone else 'no_backbone'}.csv"
-
-
-def _model_dir(dataset: str, backbone: bool) -> str:
-    """Default cached-model dir, same ${dataset}_${no_backbone|backbone}
-    convention as _csv_path -- uniform across all 6 datasets and both
-    regimes (no more CUB/CelebA-specific suffixes or a target subdirectory:
-    the target is a hardwired constant, not a parameter, so it no longer
-    needs its own path component)."""
-    return f"models/{dataset}_{'backbone' if backbone else 'no_backbone'}"
 
 
 def build_configs(lasso_lam, group_lasso_lam=()) -> list[tuple[str, str, float]]:
@@ -287,6 +251,19 @@ def _fit_or_load_wb(
     return W, b
 
 
+def _print_split_summary(
+    train_n: int, test_n: int, n_concepts: int, class_names: list[str], y_tr: np.ndarray
+) -> None:
+    """Uniform data-summary line for both regimes: same fields regardless of
+    dataset, plus a train positive rate when the target is binary (data-
+    driven, not a per-dataset special case -- true for CelebA/Car/Mushroom,
+    skipped for the multi-class sets)."""
+    msg = f"train={train_n}, test={test_n}, concepts={n_concepts}, classes={len(class_names)}"
+    if len(class_names) == 2:
+        msg += f", train positive rate={float(np.mean(y_tr)):.3f}"
+    print(msg, flush=True)
+
+
 def _load_backbone(args: argparse.Namespace):
     """--backbone data loading: CLIP features -> (cached or fit) concept
     probe -> soft concept predictions C. Returns everything _train's shared
@@ -307,16 +284,13 @@ def _load_backbone(args: argparse.Namespace):
     y_tr, y_te = feat["labels"][is_train].astype(int), feat["labels"][is_test].astype(int)
     groups = data.attribute_groups
     class_names, attribute_names = data.class_names, data.attribute_names
-    out_dir = Path(args.out_dir or _model_dir(args.dataset, args.backbone))
-    if args.dataset == "celeba":
-        probe_desc = f"{C_gt_tr.shape[1]} independent binary concepts (no one-hot groups)"
-        print(
-            f"target={_CELEBA_TARGET!r}  train={Z_tr.shape[0]}, test={Z_te.shape[0]}, "
-            f"concepts={C_gt_tr.shape[1]}, train positive rate={y_tr.mean():.3f}",
-            flush=True,
-        )
-    else:
-        probe_desc = f"{C_gt_tr.shape[1]} concepts ({len(groups)} one-hot groups)"
+    out_dir = Path(args.out_dir or model_dir(args.dataset, args.backbone))
+    probe_desc = (
+        f"{C_gt_tr.shape[1]} concepts ({len(groups)} one-hot groups)"
+        if groups
+        else f"{C_gt_tr.shape[1]} independent binary concepts (no one-hot groups)"
+    )
+    _print_split_summary(Z_tr.shape[0], Z_te.shape[0], C_gt_tr.shape[1], class_names, y_tr)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     probe_path = out_dir / "_probe.pkl"
@@ -351,23 +325,10 @@ def _load_no_backbone(args: argparse.Namespace):
     C_tr, C_te = data.concept_labels[is_train], data.concept_labels[is_test]
     y_tr, y_te = data.labels[is_train], data.labels[is_test]
     groups = data.attribute_groups
-    out_path = Path(args.out or _csv_path(args.dataset, args.backbone))
-    cache_dir = Path(args.cache_dir or _model_dir(args.dataset, args.backbone))
-    if args.dataset == "celeba":
-        extra = {"target": _CELEBA_TARGET}
-        print(
-            f"target={_CELEBA_TARGET!r}  train={C_tr.shape[0]}, test={C_te.shape[0]}, "
-            f"concepts={C_tr.shape[1]}, train positive rate={y_tr.mean():.3f}",
-            flush=True,
-        )
-    else:
-        extra = {}
-        print(
-            f"train={C_tr.shape[0]}, test={C_te.shape[0]}, concepts={C_tr.shape[1]}, "
-            f"classes={len(data.class_names)}",
-            flush=True,
-        )
-    return C_tr, C_te, y_tr, y_te, groups, cache_dir, out_path, extra
+    out_path = Path(args.out or csv_path(args.dataset, args.backbone))
+    cache_dir = Path(args.cache_dir or model_dir(args.dataset, args.backbone))
+    _print_split_summary(C_tr.shape[0], C_te.shape[0], C_tr.shape[1], data.class_names, y_tr)
+    return C_tr, C_te, y_tr, y_te, groups, cache_dir, out_path
 
 
 def _train(args: argparse.Namespace) -> None:
@@ -380,8 +341,8 @@ def _train(args: argparse.Namespace) -> None:
             _load_backbone(args)
         )
     else:
-        C_tr, C_te, y_tr, y_te, groups, cache_dir, out_path, extra = _load_no_backbone(args)
-        fieldnames = list(extra) + [
+        C_tr, C_te, y_tr, y_te, groups, cache_dir, out_path = _load_no_backbone(args)
+        fieldnames = [
             "sparsity",
             "label_f1",
             "avg_nonzero_weights_per_class",
@@ -445,7 +406,6 @@ def _train(args: argparse.Namespace) -> None:
             print(f"  saved to {model_path}", flush=True)
         else:
             row = {
-                **extra,
                 "sparsity": name,
                 "label_f1": lf1,
                 "avg_nonzero_weights_per_class": avg_support,

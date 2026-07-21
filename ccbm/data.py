@@ -6,6 +6,7 @@ from __future__ import annotations
 import csv
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
@@ -484,3 +485,16 @@ def load_nursery(
         attribute_names=attribute_names,
         attribute_groups=attribute_groups,
     )
+
+
+# dataset key -> (loader, default data-root), shared by train.py/sweep.py so
+# both dispatch on the same key -> loader mapping instead of each keeping
+# their own copy.
+DATASETS: dict[str, tuple[Callable[[str], Data], str]] = {
+    "cub": (load_cub, "datasets/CUB_200_2011"),
+    "celeba": (load_celeba, "datasets/CelebA"),
+    "zoo": (load_zoo, "datasets/zoo"),
+    "car": (load_car_evaluation, "datasets/car_evaluation"),
+    "mushroom": (load_mushroom, "datasets/mushroom"),
+    "nursery": (load_nursery, "datasets/nursery"),
+}
