@@ -569,16 +569,17 @@ def load_wbcatt(root: str | Path) -> Data:
 
 
 def _derm7pt_diagnosis_class(raw: str) -> str:
-    """Kawahara et al. 2018's standard 5-class grouping of derm7pt's 15 raw
+    """Kawahara et al. 2018's standard 5-class grouping of derm7pt's 20 raw
     diagnosis categories (BCC / nevus / melanoma / seborrheic keratosis /
-    everything else), by keyword rather than hardcoded exact strings since
-    the raw meta.csv is only accessible after derm7pt's manual registration
-    (see load_derm7pt) and its exact string casing/spacing wasn't
-    verifiable during development."""
+    everything else) by keyword rather than hardcoded exact strings, so it's
+    robust to case/spacing variants. Verified against the real meta.csv's
+    20 distinct raw strings (6 melanoma variants, 7 nevus variants, plus
+    basal cell carcinoma/seborrheic keratosis/dermatofibroma/lentigo/
+    melanosis/miscellaneous/vascular lesion) -- see load_derm7pt."""
     s = raw.lower()
     if "basal cell carcinoma" in s:
         return "BCC"
-    if "melanoma" in s:  # catches all 5 melanoma subtypes; doesn't false-match melanosis
+    if "melanoma" in s:  # catches all 6 melanoma subtypes; doesn't false-match melanosis
         return "MEL"
     if "nevus" in s:  # blue/clark/combined/congenital/dermal/recurrent/reed-or-spitz
         return "NEV"
@@ -600,9 +601,11 @@ def load_derm7pt(root: str | Path) -> Data:
 
     Requires manual registration at https://derm.cs.sfu.ca/Download.html
     (a username/password are emailed after a form submission) -- there is
-    no scriptable/anonymous download, so this loader is UNTESTED against
-    real data (see reproduce.sh, which prints these instructions and skips
-    this dataset when root doesn't exist).
+    no scriptable/anonymous download (see reproduce.sh, which prints these
+    instructions and skips this dataset when root doesn't exist). Verified
+    against the real (manually downloaded) release_v0: 1011 cases, 28
+    concept columns across 7 one-hot groups, split 413/203/395, diagnosis
+    label distribution {BCC:42, NEV:575, MEL:252, MISC:97, SK:45}.
 
     Expects the official release layout:
         root/meta/meta.csv -- columns include case_num, diagnosis, the 7
@@ -674,3 +677,9 @@ DATASETS: dict[str, tuple[Callable[[str], Data], str]] = {
     "derm7pt": (load_derm7pt, "datasets/Derm7pt"),
     "wbcatt": (load_wbcatt, "datasets/WBCAtt"),
 }
+
+# The image-based subset of DATASETS (non-empty image_paths): usable with
+# embed.py (CLIP feature extraction) and train.py/sweep.py's --backbone
+# regime. Shared here so embed.py and train.py can't drift apart on which
+# datasets support a real backbone.
+BACKBONE_DATASETS = ("cub", "celeba", "derm7pt", "wbcatt")

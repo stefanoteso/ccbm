@@ -52,12 +52,15 @@ _DATASETS = [
         ("Car Evaluation", "car"),
         ("Mushroom", "mushroom"),
         ("Nursery", "nursery"),
+        ("Derm7pt", "derm7pt"),
+        ("WBCAtt", "wbcatt"),
     ]
 ]
 
 # (display name, kstar_sweep_backbone.csv dataset key, cached-models dir)
 _BACKBONE_DATASETS = [
-    (name, key, model_dir(key, backbone=True)) for name, key in [("CUB", "cub"), ("CelebA", "celeba")]
+    (name, key, model_dir(key, backbone=True))
+    for name, key in [("CUB", "cub"), ("CelebA", "celeba"), ("Derm7pt", "derm7pt"), ("WBCAtt", "wbcatt")]
 ]
 
 _STRATEGY_TITLE = {"lasso": "Lasso", "glasso": "Group Lasso"}

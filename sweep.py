@@ -2,13 +2,14 @@
 best-of-3-seeds size), across every cached inference-layer config.
 
 Two regimes (mirrors train.py):
-  * no-backbone (default): fits over the 6 ground-truth-concept datasets,
+  * no-backbone (default): fits over every ccbm.data.DATASETS entry,
     loading (W, b) tuples from models/<dataset>_no_backbone/, and writes
     results/kstar_sweep.csv.
-  * --backbone: loads TrainedCBM models from models/cub_backbone and
-    models/celeba_backbone, computes concepts from the probe's softmax
-    output on real CLIP features, additionally reports label/concept F1,
-    and writes results/kstar_sweep_backbone.csv.
+  * --backbone: loads TrainedCBM models from models/<dataset>_backbone for
+    every ccbm.data.BACKBONE_DATASETS entry (cub, celeba, derm7pt, wbcatt),
+    computes concepts from the probe's softmax output on real CLIP
+    features, additionally reports label/concept F1, and writes
+    results/kstar_sweep_backbone.csv.
 
 Concepts under --backbone are *soft* probe outputs (a group's members sum to
 1 but aren't {0,1}), so fixing a group's argmax member no longer forces the
@@ -185,6 +186,19 @@ def _sweep_no_backbone(
     return rows
 
 
+def _sweep_or_skip(name: str, fn) -> list[dict]:
+    """Run fn() (a _sweep_no_backbone/_sweep_backbone call) and skip that one
+    dataset -- instead of aborting the whole sweep -- if its raw data or
+    features file isn't present. Needed now that not every dataset is
+    guaranteed local (Derm7pt requires manual registration; WBCAtt's images
+    are a separate download from its attribute CSVs -- see reproduce.sh)."""
+    try:
+        return fn()
+    except FileNotFoundError as e:
+        print(f"\n(skipping {name}: {e})", flush=True)
+        return []
+
+
 def _no_backbone_all(workers: int) -> dict[str, list[dict]]:
     def tab(key: str):
         loader, root = DATASETS[key]
@@ -192,33 +206,29 @@ def _no_backbone_all(workers: int) -> dict[str, list[dict]]:
         keep = d.split != 1  # exclude val (a no-op for datasets with none, e.g. all but CelebA)
         return d.concept_labels[keep], d.labels[keep], (d.split == 0)[keep], d.attribute_groups
 
-    # sorted fastest -> slowest (by concept/group count, the main cost driver).
-    # n_sample=_N_SAMPLE throughout; _sweep_no_backbone caps it at the actual
-    # test-set size (e.g. Zoo's 21), so this is safe even for tiny datasets.
+    # (dataset key, display name, configs) -- sorted fastest -> slowest (by
+    # concept/group count, the main cost driver). n_sample=_N_SAMPLE
+    # throughout; _sweep_no_backbone caps it at the actual test-set size
+    # (e.g. Zoo's 21), so this is safe even for tiny datasets.
+    specs = [
+        ("celeba", "CelebA", None),
+        ("zoo", "Zoo", None),
+        ("car", "Car Eval", None),
+        ("nursery", "Nursery", None),
+        ("derm7pt", "Derm7pt", None),
+        ("mushroom", "Mushroom", None),
+        ("wbcatt", "WBCAtt", None),
+        ("cub", "CUB", _CUB_TABLE2_CONFIGS),
+    ]
     return {
-        "celeba": _sweep_no_backbone(
-            "CelebA", lambda: tab("celeba"), model_dir("celeba", backbone=False), _N_SAMPLE,
-            workers=workers,
-        ),
-        "zoo": _sweep_no_backbone(
-            "Zoo", lambda: tab("zoo"), model_dir("zoo", backbone=False), _N_SAMPLE, workers=workers
-        ),
-        "car": _sweep_no_backbone(
-            "Car Eval", lambda: tab("car"), model_dir("car", backbone=False), _N_SAMPLE,
-            workers=workers,
-        ),
-        "nursery": _sweep_no_backbone(
-            "Nursery", lambda: tab("nursery"), model_dir("nursery", backbone=False), _N_SAMPLE,
-            workers=workers,
-        ),
-        "mushroom": _sweep_no_backbone(
-            "Mushroom", lambda: tab("mushroom"), model_dir("mushroom", backbone=False), _N_SAMPLE,
-            workers=workers,
-        ),
-        "cub": _sweep_no_backbone(
-            "CUB", lambda: tab("cub"), model_dir("cub", backbone=False), _N_SAMPLE,
-            configs=_CUB_TABLE2_CONFIGS, workers=workers,
-        ),
+        key: _sweep_or_skip(
+            name,
+            lambda key=key, name=name, configs=configs: _sweep_no_backbone(
+                name, lambda key=key: tab(key), model_dir(key, backbone=False), _N_SAMPLE,
+                configs=configs, workers=workers,
+            ),
+        )
+        for key, name, configs in specs
     }
 
 
@@ -281,22 +291,23 @@ def _sweep_backbone(
 
 
 def _backbone_all(workers: int) -> dict[str, list[dict]]:
-    # CelebA first (no groups, cheap); CUB last (group-aware, expensive).
+    # (dataset key, display name) -- CelebA first (no groups, cheap); CUB
+    # last (group-aware, expensive).
+    specs = [
+        ("celeba", "CelebA"),
+        ("derm7pt", "Derm7pt"),
+        ("wbcatt", "WBCAtt"),
+        ("cub", "CUB"),
+    ]
     return {
-        "celeba": _sweep_backbone(
-            "CelebA",
-            "features/celeba_clip.npz",
-            model_dir("celeba", backbone=True),
-            _N_SAMPLE,
-            workers=workers,
-        ),
-        "cub": _sweep_backbone(
-            "CUB",
-            "features/cub_clip.npz",
-            model_dir("cub", backbone=True),
-            _N_SAMPLE,
-            workers=workers,
-        ),
+        key: _sweep_or_skip(
+            name,
+            lambda key=key, name=name: _sweep_backbone(
+                name, f"features/{key}_clip.npz", model_dir(key, backbone=True), _N_SAMPLE,
+                workers=workers,
+            ),
+        )
+        for key, name in specs
     }
 
 

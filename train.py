@@ -3,16 +3,16 @@ directly on ground-truth concept annotations (--no backbone, the default) or
 on top of a concept probe over precomputed frozen CLIP features
 (--backbone; run embed.py first).
 
-Datasets:
-  * no-backbone: cub, celeba, and the UCI sets zoo/car/mushroom/nursery.
-  * with-backbone: cub, celeba.
+Datasets: every key in ccbm.data.DATASETS supports no-backbone (cub, celeba,
+derm7pt, wbcatt, and the UCI sets zoo/car/mushroom/nursery); --backbone is
+further restricted to ccbm.data.BACKBONE_DATASETS (cub, celeba, derm7pt,
+wbcatt -- the image-based ones, since it needs embed.py's CLIP features).
 
-CUB has one-hot-grouped attributes (per ccbm.data.load_cub), so both per-class
-L1 and group-lasso variants apply. CelebA predicts "Male" (hardwired as
-ccbm.data.load_celeba's default `target` -- the only attribute anything in
-this codebase predicts from it) from the other 39 independent (ungrouped)
-attributes: no groups, so no group-lasso sweep. The UCI sets follow CUB's
-grouped/tabular shape.
+CUB/derm7pt/wbcatt/the UCI sets have one-hot-grouped attributes, so both
+per-class L1 and group-lasso variants apply. CelebA predicts "Male"
+(hardwired as ccbm.data.load_celeba's default `target` -- the only attribute
+anything in this codebase predicts from it) from the other 39 independent
+(ungrouped) attributes: no groups, so no group-lasso sweep.
 
 Unless --lasso-lam/--group-lasso-lam is given explicitly, the lambda grid for
 each is auto-picked (_pick_lam) via an inline F1-degradation anchor search
@@ -48,6 +48,7 @@ import numpy as np
 
 from ccbm.adapter import TrainedCBM
 from ccbm.data import DATASETS as _DATASETS
+from ccbm.data import BACKBONE_DATASETS as _BACKBONE_DATASETS
 from ccbm.features import load_features
 from ccbm.group_lasso import fit_group_lasso_layer
 from ccbm.model import concept_f1, fit_concept_probe, fit_inference_layer, label_f1
@@ -59,8 +60,6 @@ from ccbm.paths import csv_path, model_dir
 # the current training setup instead of a hand-picked grid that can go stale.
 LASSO_SCAN_GRID = [0.333, 1.0, 3.33, 10.0, 33.3, 100.0, 333.0, 1000.0]
 GLASSO_SCAN_GRID = [0.001, 0.003, 0.01, 0.02, 0.03, 0.05, 0.1, 0.2]
-
-_BACKBONE_DATASETS = ("cub", "celeba")
 
 
 def build_configs(lasso_lam, group_lasso_lam=()) -> list[tuple[str, str, float]]:

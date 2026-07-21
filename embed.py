@@ -1,4 +1,4 @@
-"""Extract CLIP features for supported datasets.
+"""Extract CLIP features for supported (image-based) datasets.
 
 Requires the `features` optional dependency group plus an accelerator group,
 `cpu` or `gpu` (mutually exclusive -- see pyproject.toml's tool.uv.sources,
@@ -20,10 +20,10 @@ import open_clip
 import torch
 from PIL import Image
 
-from ccbm.data import load_celeba, load_cub
+from ccbm.data import DATASETS as _DATASETS
+from ccbm.data import BACKBONE_DATASETS
 from ccbm.features import save_features
 
-DATASETS = ["cub", "celeba"]
 MODELS = [
     "ConvNext-Base",  # Convolutional
     "ViT-L-14-quickgelu",  # Original CLIP
@@ -100,17 +100,15 @@ def consolidate_chunks(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset", choices=DATASETS, required=True)
+    parser.add_argument("--dataset", choices=BACKBONE_DATASETS, required=True)
     parser.add_argument("--model", choices=MODELS, required=True)
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--batch-size", type=int, default=256)
     args = parser.parse_args()
 
     print(f"loading {args.dataset}...", flush=True)
-    if args.dataset == "cub":
-        data = load_cub("datasets/CUB_200_2011")
-    else:
-        data = load_celeba("datasets/CelebA")
+    loader, default_root = _DATASETS[args.dataset]
+    data = loader(default_root)
     print(f"{len(data.image_paths)} images, {len(data.attribute_names)} concepts")
 
     out_path = Path(f"features/{args.dataset}_clip.npz")
