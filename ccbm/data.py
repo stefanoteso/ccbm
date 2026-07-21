@@ -496,6 +496,171 @@ def load_nursery(
     )
 
 
+def load_wbcatt(root: str | Path) -> Data:
+    """WBCAtt (https://github.com/apple2373/wbcatt, MIT licensed): peripheral
+    blood cell microscopy images with 11 PER-IMAGE categorical morphological
+    attributes (cell size/shape, nucleus shape, N:C ratio, chromatin density,
+    cytoplasm vacuole/texture/colour, granule type/colour, granularity) --
+    one-hot encoded into 11 groups / 31 concept columns -- and a 5-way white
+    blood cell type label (Neutrophil/Eosinophil/Basophil/Monocyte/
+    Lymphocyte). Unlike CUB's class-level vote, attributes here are rated
+    per image, so the concept vector is not class-constant.
+
+    Expects:
+        root/pbc_attr_v1_train.csv, pbc_attr_v1_val.csv, pbc_attr_v1_test.csv
+            -- from github.com/apple2373/wbcatt's submission/ directory,
+            columns: img_name, label, <11 attribute columns>, path.
+        root/<path column>, e.g. root/PBC_dataset_normal_DIB/neutrophil/*.jpg
+            -- the images, from the "PBC_dataset_normal_DIB.zip" file at
+            https://data.mendeley.com/datasets/snkd93bnjr/1 (Acevedo et al.),
+            unzipped directly into root (the zip's own top-level folder is
+            already "PBC_dataset_normal_DIB/", matching the CSVs' `path`
+            column as-is).
+
+    Official split (0=train, 1=val, 2=test): 6169 / 1030 / 3099 images.
+    Verified against the real (downloaded) CSVs: 31 concept columns across
+    11 one-hot groups, no missing attribute values, split sizes as above --
+    see the commit that added this loader. Image loading itself (embed.py)
+    is NOT verified in this codebase yet (the 281MB image zip was not
+    downloaded during development).
+    """
+    root = Path(root)
+    rows: list[dict[str, str]] = []
+    splits: list[int] = []
+    for split_id, name in ((0, "train"), (1, "val"), (2, "test")):
+        with open(root / f"pbc_attr_v1_{name}.csv", newline="") as f:
+            for row in csv.DictReader(f):
+                rows.append(row)
+                splits.append(split_id)
+    split = np.array(splits, dtype=int)
+
+    concept_cols = [
+        "cell_size",
+        "cell_shape",
+        "nucleus_shape",
+        "nuclear_cytoplasmic_ratio",
+        "chromatin_density",
+        "cytoplasm_vacuole",
+        "cytoplasm_texture",
+        "cytoplasm_colour",
+        "granule_type",
+        "granule_colour",
+        "granularity",
+    ]
+    columns = [[r[c] for r in rows] for c in concept_cols]
+    concept_labels, attribute_names, attribute_groups = _one_hot_encode_columns(
+        columns, concept_cols
+    )
+
+    class_names = sorted({r["label"] for r in rows})
+    cls_to_id = {c: i for i, c in enumerate(class_names)}
+    labels = np.array([cls_to_id[r["label"]] for r in rows], dtype=int)
+    image_paths = [str(root / r["path"]) for r in rows]
+
+    return Data(
+        concept_labels=concept_labels,
+        labels=labels,
+        split=split,
+        class_names=class_names,
+        attribute_names=attribute_names,
+        attribute_groups=attribute_groups,
+        image_paths=image_paths,
+    )
+
+
+def _derm7pt_diagnosis_class(raw: str) -> str:
+    """Kawahara et al. 2018's standard 5-class grouping of derm7pt's 15 raw
+    diagnosis categories (BCC / nevus / melanoma / seborrheic keratosis /
+    everything else), by keyword rather than hardcoded exact strings since
+    the raw meta.csv is only accessible after derm7pt's manual registration
+    (see load_derm7pt) and its exact string casing/spacing wasn't
+    verifiable during development."""
+    s = raw.lower()
+    if "basal cell carcinoma" in s:
+        return "BCC"
+    if "melanoma" in s:  # catches all 5 melanoma subtypes; doesn't false-match melanosis
+        return "MEL"
+    if "nevus" in s:  # blue/clark/combined/congenital/dermal/recurrent/reed-or-spitz
+        return "NEV"
+    if "seborrheic keratosis" in s:
+        return "SK"
+    return "MISC"  # dermatofibroma, lentigo, melanosis, vascular lesion, misc
+
+
+def load_derm7pt(root: str | Path) -> Data:
+    """Derm7pt / Seven-Point Checklist Dermatology dataset (Kawahara et al.
+    2018, derm.cs.sfu.ca): 1011 skin lesions, 7 categorical dermoscopic
+    checklist criteria (pigment_network, blue_whitish_veil,
+    vascular_structures, pigmentation, streaks, dots_and_globules,
+    regression_structures) one-hot encoded into 7 groups / concept columns,
+    and a 5-class diagnosis (_derm7pt_diagnosis_class). The checklist is a
+    dermatologist scoring heuristic, not a deterministic function of the
+    diagnosis, so (unlike CUB) the concept vector doesn't determine the
+    class.
+
+    Requires manual registration at https://derm.cs.sfu.ca/Download.html
+    (a username/password are emailed after a form submission) -- there is
+    no scriptable/anonymous download, so this loader is UNTESTED against
+    real data (see reproduce.sh, which prints these instructions and skips
+    this dataset when root doesn't exist).
+
+    Expects the official release layout:
+        root/meta/meta.csv -- columns include case_num, diagnosis, the 7
+            checklist columns above (string-valued), clinic, derm (relative
+            image paths for the clinical/dermoscopic photo pair).
+        root/meta/{train,valid,test}_indexes.csv -- each one column
+            "indexes", 0-based row indices into meta.csv (413/203/395 cases).
+        root/images/ -- referenced by meta.csv's `derm` column.
+
+    Only the dermoscopic image (`derm` column) is used, matching the
+    checklist's modality -- the paired clinical photo (`clinic`) is not one
+    of the two rows per case, it is an ALTERNATE photo of the SAME case.
+    """
+    root = Path(root)
+    with open(root / "meta" / "meta.csv", newline="") as f:
+        rows = list(csv.DictReader(f))
+    n = len(rows)
+
+    concept_cols = [
+        "pigment_network",
+        "blue_whitish_veil",
+        "vascular_structures",
+        "pigmentation",
+        "streaks",
+        "dots_and_globules",
+        "regression_structures",
+    ]
+    columns = [[r[c] for r in rows] for c in concept_cols]
+    concept_labels, attribute_names, attribute_groups = _one_hot_encode_columns(
+        columns, concept_cols
+    )
+
+    class_names = ["BCC", "NEV", "MEL", "MISC", "SK"]
+    cls_to_id = {c: i for i, c in enumerate(class_names)}
+    labels = np.array(
+        [cls_to_id[_derm7pt_diagnosis_class(r["diagnosis"])] for r in rows], dtype=int
+    )
+
+    split = np.full(n, -1, dtype=int)
+    for split_id, name in ((0, "train"), (1, "valid"), (2, "test")):
+        with open(root / "meta" / f"{name}_indexes.csv", newline="") as f:
+            idx = [int(r["indexes"]) for r in csv.DictReader(f)]
+        split[idx] = split_id
+    assert np.all(split >= 0), "every case must appear in exactly one of train/valid/test"
+
+    image_paths = [str(root / "images" / r["derm"]) for r in rows]
+
+    return Data(
+        concept_labels=concept_labels,
+        labels=labels,
+        split=split,
+        class_names=class_names,
+        attribute_names=attribute_names,
+        attribute_groups=attribute_groups,
+        image_paths=image_paths,
+    )
+
+
 # dataset key -> (loader, default data-root), shared by train.py/sweep.py so
 # both dispatch on the same key -> loader mapping instead of each keeping
 # their own copy.
@@ -506,4 +671,6 @@ DATASETS: dict[str, tuple[Callable[[str], Data], str]] = {
     "car": (load_car_evaluation, "datasets/car_evaluation"),
     "mushroom": (load_mushroom, "datasets/mushroom"),
     "nursery": (load_nursery, "datasets/nursery"),
+    "derm7pt": (load_derm7pt, "datasets/Derm7pt"),
+    "wbcatt": (load_wbcatt, "datasets/WBCAtt"),
 }

@@ -1,10 +1,21 @@
 """Tests for ccbm.data's one-hot-per-group vote (no real CUB dataset needed --
 these exercise the pure helper, not load_cub's file I/O)."""
 
+import csv
+
 import numpy as np
 import pytest
 
-from ccbm.data import _one_hot_vote_per_group, load_car_evaluation, load_mushroom, load_nursery, load_zoo
+from ccbm.data import (
+    _derm7pt_diagnosis_class,
+    _one_hot_vote_per_group,
+    load_car_evaluation,
+    load_derm7pt,
+    load_mushroom,
+    load_nursery,
+    load_wbcatt,
+    load_zoo,
+)
 
 
 def test_one_hot_vote_per_group_always_sums_to_one():
@@ -105,3 +116,83 @@ def test_load_nursery_shape_and_groups_drops_near_empty_class():
     assert len(data.attribute_groups) == 8
     for g in data.attribute_groups:
         assert np.all(data.concept_labels[:, g].sum(axis=1) == 1)
+
+
+def test_load_wbcatt_shape_and_groups():
+    data = load_wbcatt("datasets/WBCAtt")
+    assert data.concept_labels.shape == (10298, 31)
+    assert data.class_names == ["Basophil", "Eosinophil", "Lymphocyte", "Monocyte", "Neutrophil"]
+    assert len(data.attribute_groups) == 11
+    for g in data.attribute_groups:
+        assert np.all(data.concept_labels[:, g].sum(axis=1) == 1)
+    tr, va, te = (data.split == 0).sum(), (data.split == 1).sum(), (data.split == 2).sum()
+    assert (tr, va, te) == (6169, 1030, 3099)
+    assert data.image_paths[0].endswith(".jpg")
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("melanoma", "MEL"),
+        ("Superficial spreading melanoma", "MEL"),
+        ("melanosis", "MISC"),  # must NOT false-match "melanoma"
+        ("clark nevus", "NEV"),
+        ("reed or spitz nevus", "NEV"),
+        ("basal cell carcinoma", "BCC"),
+        ("seborrheic keratosis", "SK"),
+        ("dermatofibroma", "MISC"),
+        ("vascular lesion", "MISC"),
+    ],
+)
+def test_derm7pt_diagnosis_class(raw, expected):
+    assert _derm7pt_diagnosis_class(raw) == expected
+
+
+def _write_derm7pt_fixture(root):
+    """A tiny synthetic derm7pt release (real data needs manual registration
+    -- see load_derm7pt's docstring), covering one case per diagnosis bucket
+    and a non-contiguous train/valid/test index assignment."""
+    meta_dir = root / "meta"
+    meta_dir.mkdir(parents=True)
+    rows = [
+        {"diagnosis": "melanoma", "pigment_network": "typical", "blue_whitish_veil": "absent",
+         "vascular_structures": "absent", "pigmentation": "diffuse regular", "streaks": "regular",
+         "dots_and_globules": "absent", "regression_structures": "absent", "derm": "a/1d.jpg"},
+        {"diagnosis": "clark nevus", "pigment_network": "atypical", "blue_whitish_veil": "present",
+         "vascular_structures": "comma", "pigmentation": "absent", "streaks": "absent",
+         "dots_and_globules": "irregular", "regression_structures": "blue areas", "derm": "b/2d.jpg"},
+        {"diagnosis": "basal cell carcinoma", "pigment_network": "absent", "blue_whitish_veil": "absent",
+         "vascular_structures": "arborizing", "pigmentation": "absent", "streaks": "absent",
+         "dots_and_globules": "absent", "regression_structures": "absent", "derm": "c/3d.jpg"},
+        {"diagnosis": "seborrheic keratosis", "pigment_network": "absent", "blue_whitish_veil": "absent",
+         "vascular_structures": "absent", "pigmentation": "absent", "streaks": "absent",
+         "dots_and_globules": "absent", "regression_structures": "absent", "derm": "d/4d.jpg"},
+        {"diagnosis": "melanosis", "pigment_network": "absent", "blue_whitish_veil": "absent",
+         "vascular_structures": "absent", "pigmentation": "absent", "streaks": "absent",
+         "dots_and_globules": "absent", "regression_structures": "absent", "derm": "e/5d.jpg"},
+    ]
+    with open(meta_dir / "meta.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    for name, idx in (("train", [0, 1]), ("valid", [2]), ("test", [3, 4])):
+        with open(meta_dir / f"{name}_indexes.csv", "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=["indexes"])
+            w.writeheader()
+            w.writerows({"indexes": i} for i in idx)
+
+
+def test_load_derm7pt_shape_groups_and_split(tmp_path):
+    _write_derm7pt_fixture(tmp_path)
+    data = load_derm7pt(tmp_path)
+
+    assert data.concept_labels.shape[0] == 5
+    assert len(data.attribute_groups) == 7
+    for g in data.attribute_groups:
+        assert np.all(data.concept_labels[:, g].sum(axis=1) == 1)
+
+    assert data.class_names == ["BCC", "NEV", "MEL", "MISC", "SK"]
+    assert [data.class_names[y] for y in data.labels] == ["MEL", "NEV", "BCC", "SK", "MISC"]
+
+    np.testing.assert_array_equal(data.split, [0, 0, 1, 2, 2])
+    assert data.image_paths[0].endswith("a/1d.jpg")
