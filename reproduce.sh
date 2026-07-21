@@ -76,14 +76,14 @@ $TASKSET uv run python train.py $REFIT --dataset mushroom \
     --lasso-lam 33.3 100.0 333.0 1000.0 --group-lasso-lam 0.01 0.05 0.1 0.2
 $TASKSET uv run python train.py $REFIT --dataset nursery \
     --lasso-lam 0.333 10.0 333.0 --group-lasso-lam 0.001 0.03
-$TASKSET uv run python train.py $REFIT --dataset celeba --target Male \
+$TASKSET uv run python train.py $REFIT --dataset celeba \
     --lasso-lam 10000.0 3330.0 1000.0 333.0 100.0 33.3 10.0 1.0
 
 # --- Phase 3: real-backbone concept probe + inference layers (Table 3 models) -
 echo "### Phase 3: real-backbone concept probe + inference layers ###"
 $TASKSET uv run python train.py $REFIT --backbone --dataset cub \
     --lasso-lam 10.0 6.67 5.0 3.33 2.5 1.43 1.0 --group-lasso-lam 0.001 0.003 0.01 0.02
-$TASKSET uv run python train.py $REFIT --backbone --dataset celeba --target Male \
+$TASKSET uv run python train.py $REFIT --backbone --dataset celeba \
     --lasso-lam 10000.0 3330.0 1000.0 333.0 100.0 33.3 10.0 3.33 1.0
 
 # --- Phase 4: k*/grow-shrink sweeps (Table 2 + Table 3 k* columns) -----------

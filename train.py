@@ -8,9 +8,10 @@ Datasets:
   * with-backbone: cub, celeba.
 
 CUB has one-hot-grouped attributes (per ccbm.data.load_cub), so both per-class
-L1 and group-lasso variants apply. CelebA predicts one binary attribute
-(--target) from the other 39 independent (ungrouped) attributes: no groups, so
-no group-lasso sweep. The UCI sets follow CUB's grouped/tabular shape.
+L1 and group-lasso variants apply. CelebA predicts "Male" (_CELEBA_TARGET,
+hardwired -- the only attribute anything in this codebase predicts from it)
+from the other 39 independent (ungrouped) attributes: no groups, so no
+group-lasso sweep. The UCI sets follow CUB's grouped/tabular shape.
 
 Unless --lasso-lam/--group-lasso-lam is given explicitly, the lambda grid for
 each is auto-picked (_pick_lam) via an inline F1-degradation anchor search
@@ -28,9 +29,9 @@ The two regimes differ in what they cache and report:
 
 Usage:
     uv run python train.py --dataset cub
-    uv run python train.py --dataset celeba --target Male
+    uv run python train.py --dataset celeba
     uv run python train.py --backbone --dataset cub
-    uv run python train.py --backbone --dataset celeba --target Male
+    uv run python train.py --backbone --dataset celeba
 """
 
 from __future__ import annotations
@@ -78,6 +79,7 @@ _NO_BACKBONE_DATASETS = {
     "nursery": (load_nursery, "datasets/nursery"),
 }
 _BACKBONE_DATASETS = ("cub", "celeba")
+_CELEBA_TARGET = "Male"  # the only attribute anything in this codebase predicts from CelebA
 
 
 def build_configs(lasso_lam, group_lasso_lam=()) -> list[tuple[str, str, float]]:
@@ -274,7 +276,7 @@ def _load_backbone(args: argparse.Namespace):
     feat = load_features(args.features or f"features/{args.dataset}_clip.npz")
     if args.dataset == "celeba":
         data = load_celeba(args.data_root or "datasets/CelebA")
-        concept_idx, target_idx = celeba_concept_columns(data, args.target)
+        concept_idx, target_idx = celeba_concept_columns(data, _CELEBA_TARGET)
         attribute_names = [data.attribute_names[i] for i in concept_idx]
         is_train, is_test = feat["split"] == 0, feat["split"] == 2
         Z_tr, Z_te = feat["features"][is_train], feat["features"][is_test]
@@ -287,13 +289,13 @@ def _load_backbone(args: argparse.Namespace):
             feat["attrs"][is_test][:, target_idx].astype(int),
         )
         groups: list[np.ndarray] = []
-        class_names = [f"not_{args.target}", args.target]
-        out_dir = Path(args.out_dir or "models/celeba_backbone_full") / args.target
+        class_names = [f"not_{_CELEBA_TARGET}", _CELEBA_TARGET]
+        out_dir = Path(args.out_dir or "models/celeba_backbone_full") / _CELEBA_TARGET
         probe_desc = (
             f"{len(attribute_names)} independent binary concepts (no one-hot groups)"
         )
         print(
-            f"target={args.target!r}  train={Z_tr.shape[0]}, test={Z_te.shape[0]}, "
+            f"target={_CELEBA_TARGET!r}  train={Z_tr.shape[0]}, test={Z_te.shape[0]}, "
             f"concepts={len(attribute_names)}, train positive rate={y_tr.mean():.3f}",
             flush=True,
         )
@@ -339,7 +341,7 @@ def _load_no_backbone(args: argparse.Namespace):
     results-CSV path/fieldnames (backbone caches models but writes no CSV)."""
     if args.dataset == "celeba":
         data = load_celeba(args.data_root or "datasets/CelebA")
-        concept_idx, target_idx = celeba_concept_columns(data, args.target)
+        concept_idx, target_idx = celeba_concept_columns(data, _CELEBA_TARGET)
         is_train, is_test = data.split == 0, data.split == 2
         C_tr, C_te = (
             data.attrs[is_train][:, concept_idx],
@@ -349,11 +351,11 @@ def _load_no_backbone(args: argparse.Namespace):
             is_test
         ][:, target_idx].astype(int)
         groups: list[np.ndarray] = []
-        out_path = Path(args.out or f"results/celeba_{args.target.lower()}.csv")
-        cache_dir = Path(args.cache_dir or "models/celeba_no_backbone") / args.target
-        extra = {"target": args.target}
+        out_path = Path(args.out or f"results/celeba_{_CELEBA_TARGET.lower()}.csv")
+        cache_dir = Path(args.cache_dir or "models/celeba_no_backbone") / _CELEBA_TARGET
+        extra = {"target": _CELEBA_TARGET}
         print(
-            f"target={args.target!r}  train={C_tr.shape[0]}, test={C_te.shape[0]}, concepts={len(concept_idx)}, "
+            f"target={_CELEBA_TARGET!r}  train={C_tr.shape[0]}, test={C_te.shape[0]}, concepts={len(concept_idx)}, "
             f"train positive rate={y_tr.mean():.3f}",
             flush=True,
         )
@@ -480,11 +482,6 @@ def main() -> None:
     )
     parser.add_argument(
         "--data-root", default=None, help="defaults to the dataset's standard path"
-    )
-    parser.add_argument(
-        "--target",
-        default="Male",
-        help="CelebA: attribute to predict; the other 39 become concepts",
     )
     parser.add_argument(
         "--features",
