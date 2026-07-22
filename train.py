@@ -66,10 +66,11 @@ import numpy as np
 from ccbm.adapter import TrainedCBM
 from ccbm.data import DATASETS as _DATASETS
 from ccbm.data import BACKBONE_DATASETS as _BACKBONE_DATASETS
-from ccbm.features import feature_path, load_features
+from ccbm.features import DEFAULT_CLIP_MODEL, feature_path, load_features
 from ccbm.group_lasso import fit_group_lasso_layer
 from ccbm.model import concept_f1, fit_concept_probe, fit_inference_layer, label_f1
-from ccbm.paths import csv_path, model_dir
+from ccbm.paths import csv_path, model_dir, model_dir_vlm
+from ccbm.vlm import fit_weak_probe
 
 # Coarse log-grids for the Lasso/group-lasso F1-degradation anchor search
 # (pick_sparsity_anchors below), used by _pick_lam whenever
@@ -310,6 +311,52 @@ def _load_backbone(args: argparse.Namespace):
     return C_tr, C_te, y_tr, y_te, groups, out_dir, probe, class_names, attribute_names
 
 
+def _load_weak_vlm(args: argparse.Namespace):
+    """--vlm-vocab data loading: precomputed zero-shot CLIP concept scores
+    (score_concepts.py), calibrated into [0,1] via ccbm.vlm's clip+rescale
+    (train-split per-concept min/max, clipped so out-of-range test scores
+    stay sound). No probe is fit -- the score IS the concept prediction,
+    already precomputed -- and no groups (VLM-CBM concept banks are
+    ungrouped by construction, see MESSAGE.md's Q3)."""
+    scores_path = Path(
+        f"features/{args.dataset}_{DEFAULT_CLIP_MODEL.lower()}_{args.vlm_vocab}_scores.npz"
+    )
+    with np.load(scores_path, allow_pickle=True) as d:
+        scores, concepts = d["scores"], list(d["concepts"])
+        labels, split = d["labels"].astype(int), d["split"]
+    is_train, is_test = split == 0, split == 2
+    scores_tr, scores_te = scores[is_train], scores[is_test]
+    y_tr, y_te = labels[is_train], labels[is_test]
+
+    loader, default_root = _DATASETS[args.dataset]
+    class_names = loader(default_root).class_names
+    out_dir = Path(model_dir_vlm(args.dataset, args.vlm_vocab))
+    _print_split_summary(scores_tr.shape[0], scores_te.shape[0], len(concepts), class_names, y_tr)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    probe_path = out_dir / "_probe.pkl"
+    if probe_path.exists() and not args.refit:
+        print(f"loading cached weak-vlm calibration from {probe_path}", flush=True)
+        with open(probe_path, "rb") as f:
+            probe = pickle.load(f)
+    else:
+        print(
+            f"calibrating {len(concepts)} zero-shot CLIP concept scores into [0,1] "
+            f"(per-concept train min/max, clipped)...",
+            flush=True,
+        )
+        probe = fit_weak_probe(scores_tr, concepts)
+        with open(probe_path, "wb") as f:
+            pickle.dump(probe, f)
+    C_tr, C_te = probe.calibrate(scores_tr), probe.calibrate(scores_te)
+    print(
+        "no ground-truth concept annotations for this regime (zero-shot weak "
+        "supervision) -- concept F1 not applicable",
+        flush=True,
+    )
+    return C_tr, C_te, y_tr, y_te, [], out_dir, probe, class_names, concepts
+
+
 def _load_no_backbone(args: argparse.Namespace):
     """no-backbone data loading: ground-truth concept annotations directly,
     no probe. Returns everything _train's shared fit loop needs, plus the
@@ -333,8 +380,9 @@ def _train(args: argparse.Namespace) -> None:
     caching each config's model and reporting label F1 / support -- with
     each regime's own cache payload and reporting (CSV vs TrainedCBM)."""
     if args.backbone:
+        loader = _load_weak_vlm if args.vlm_vocab else _load_backbone
         C_tr, C_te, y_tr, y_te, groups, cache_dir, probe, class_names, attribute_names = (
-            _load_backbone(args)
+            loader(args)
         )
     else:
         C_tr, C_te, y_tr, y_te, groups, cache_dir, out_path = _load_no_backbone(args)
@@ -427,6 +475,14 @@ def main() -> None:
         "--dataset", choices=list(_DATASETS), default="cub"
     )
     parser.add_argument(
+        "--vlm-vocab",
+        default=None,
+        help="use zero-shot CLIP concept scores (score_concepts.py) calibrated into [0,1] "
+        "instead of a probe fit on ground-truth concepts -- implies --backbone. Value is "
+        "the vocab stem, e.g. lfcbm_cub_filtered or vlgcbm_cub_filtered (must match an "
+        "existing features/<dataset>_<model>_<vocab>_scores.npz).",
+    )
+    parser.add_argument(
         "--lasso-lam",
         type=float,
         nargs="+",
@@ -467,6 +523,8 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    if args.vlm_vocab:
+        args.backbone = True
     if args.backbone and args.dataset not in _BACKBONE_DATASETS:
         parser.error(
             f"--backbone supports only {list(_BACKBONE_DATASETS)}, not {args.dataset!r}"

@@ -6,6 +6,7 @@
 #   Table 2 (no-backbone k*)          -- results/kstar_sweep.csv
 #                                        + results/<dataset>_no_backbone.csv
 #   Table 3 (real-backbone k*)        -- results/kstar_sweep_backbone.csv
+#   Table 4 (Q3: weak-vlm k*)         -- results/kstar_sweep_weak_vlm.csv
 #
 # --lasso-lam / --group-lasso-lam are left unset below, so train.py's own
 # auto anchor search (_pick_lam) picks the F1-anchored sparsity grid inline
@@ -290,7 +291,25 @@ train_backbone celeba
 train_backbone derm7pt
 train_backbone wbcatt
 
-# --- Phase 4: k*/grow-shrink sweeps (Table 2 + Table 3 k* columns) -----------
+# --- Phase 3.5: weak-supervision (zero-shot CLIP) inference layers (Table 4, Q3) --
+echo "### Phase 3.5: weak-supervision inference layers (Q3; skipped if scores aren't present) ###"
+train_weak_vlm() {
+    local dataset="$1" vocab="$2"
+    local dir="models/${dataset}_weak_vlm_${vocab}"
+    if [ -z "$REFIT" ] && [ -f "$dir/dense.pkl" ] && [ -f "$dir/_probe.pkl" ]; then
+        echo "  $dir/{dense,_probe}.pkl already present, skipping --vlm-vocab $vocab $dataset"
+        return
+    fi
+    if [ ! -f "features/${dataset}_${CLIP_MODEL_SLUG}_${vocab}_scores.npz" ]; then
+        echo "  (skipping --vlm-vocab $vocab $dataset -- features/${dataset}_${CLIP_MODEL_SLUG}_${vocab}_scores.npz not present)"
+        return
+    fi
+    $TASKSET uv run python train.py $REFIT --workers "$WORKERS" --vlm-vocab "$vocab" --dataset "$dataset"
+}
+train_weak_vlm cub lfcbm_cub_filtered
+train_weak_vlm cub vlgcbm_cub_filtered
+
+# --- Phase 4: k*/grow-shrink sweeps (Table 2 + Table 3 + Table 4 k* columns) -
 # sweep.py skips any dataset whose models/features aren't present, per-dataset;
 # rewrites its whole output CSV every invocation (no per-dataset resumption), so
 # skip the invocation entirely if that CSV already exists and REFIT wasn't forced.
@@ -305,6 +324,7 @@ run_sweep() {
 }
 run_sweep "" "results/kstar_sweep.csv"                 # -> Table 2
 run_sweep "--backbone" "results/kstar_sweep_backbone.csv"  # -> Table 3
+run_sweep "--weak-vlm" "results/kstar_sweep_weak_vlm.csv"  # -> Table 4 (Q3)
 
 # --- Phase 5: sparsity plots -------------------------------------------------
 echo "### Phase 5: plots -> paper/figures/kstar_*.pdf ###"
@@ -314,3 +334,4 @@ echo "### DONE. Tables:"
 echo "  Table 1 -> printed above (Phase 0)"
 echo "  Table 2 -> results/kstar_sweep.csv + results/<dataset>_no_backbone.csv"
 echo "  Table 3 -> results/kstar_sweep_backbone.csv"
+echo "  Table 4 -> results/kstar_sweep_weak_vlm.csv"

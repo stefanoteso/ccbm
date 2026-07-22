@@ -47,9 +47,9 @@ from ccbm.experiments import (
     load_test_features_and_labels,
     minimal_k_star,
 )
-from ccbm.features import feature_path, load_features
+from ccbm.features import DEFAULT_CLIP_MODEL, feature_path, load_features
 from ccbm.model import concept_f1_categorical, label_f1
-from ccbm.paths import model_dir
+from ccbm.paths import model_dir, model_dir_vlm
 
 _N_SAMPLE = 1000  # per-dataset test-instance subsample size, both regimes
 _GROW_SHRINK_SEEDS = ("weight", "activation", "product")
@@ -304,6 +304,74 @@ def _backbone_all(workers: int) -> dict[str, list[dict]]:
     }
 
 
+# --- weak-supervision (zero-shot CLIP, train.py --vlm-vocab) regime ----------
+
+
+def _sweep_weak_vlm(
+    name, dataset, vocab, cache_dir, n_sample, seed=0, workers=10
+) -> list[dict]:
+    """Mirrors _sweep_backbone, but the "concepts" are already exactly the
+    calibrated scores train.py cached (see ccbm.vlm) -- there's no probe to
+    recompute from (WeakConceptProbe.logits deliberately isn't implemented)
+    and no ground-truth concept annotations for this vocabulary, so no
+    concept_f1 column here."""
+    scores_path = Path(f"features/{dataset}_{DEFAULT_CLIP_MODEL.lower()}_{vocab}_scores.npz")
+    print(f"\nLoading {name} scores ({scores_path})...", flush=True)
+    with np.load(scores_path, allow_pickle=True) as d:
+        scores, labels, split = d["scores"], d["labels"].astype(int), d["split"]
+    is_test = split == 2
+    scores_te, y_te = scores[is_test], labels[is_test]
+
+    with open(Path(cache_dir) / "_probe.pkl", "rb") as f:
+        probe = pickle.load(f)
+    C_te = probe.calibrate(scores_te)
+
+    rows = []
+    for config in _list_configs(cache_dir):
+        with open(Path(cache_dir) / f"{config}.pkl", "rb") as f:
+            model = pickle.load(f)
+        y_hat_te = model.predict_batch(C_te)
+        groups = model.concept_groups
+        lf1 = label_f1(y_te, y_hat_te)
+        print(f"  [{name}/{config}] label_f1={lf1:.3f}", flush=True)
+
+        idx = np.random.default_rng(seed).choice(
+            len(y_hat_te), size=min(n_sample, len(y_hat_te)), replace=False
+        )
+        row = run(
+            f"{name} / {config}",
+            model.W,
+            model.b,
+            C_te[idx],
+            y_hat_te[idx],
+            groups,
+            k_total=C_te.shape[1],
+            workers=workers,
+        )
+        row["label_f1"] = lf1
+        rows.append(row)
+    return rows
+
+
+def _weak_vlm_all(workers: int) -> dict[str, list[dict]]:
+    # Only CUB has zero-shot CLIP scores computed so far (score_concepts.py);
+    # add more (dataset, vocab, name) tuples here as more get scored.
+    specs = [
+        ("cub", "lfcbm_cub_filtered", "CUB (LF-CBM vocab)"),
+        ("cub", "vlgcbm_cub_filtered", "CUB (VLG-CBM vocab)"),
+    ]
+    return {
+        f"{dataset}_{vocab}": _sweep_or_skip(
+            name,
+            lambda dataset=dataset, vocab=vocab, name=name: _sweep_weak_vlm(
+                name, dataset, vocab, model_dir_vlm(dataset, vocab), _N_SAMPLE,
+                workers=workers,
+            ),
+        )
+        for dataset, vocab, name in specs
+    }
+
+
 def _stat_fieldnames() -> list[str]:
     return [
         f"{key}_{stat}"
@@ -317,8 +385,16 @@ def main() -> None:
     parser.add_argument(
         "--backbone", action="store_true", help="sweep real-backbone TrainedCBM models"
     )
+    parser.add_argument(
+        "--weak-vlm",
+        action="store_true",
+        help="sweep zero-shot CLIP weak-supervision TrainedCBM models (train.py --vlm-vocab)",
+    )
     parser.add_argument("--workers", type=int, default=10)
     args = parser.parse_args()
+
+    if args.backbone and args.weak_vlm:
+        parser.error("--backbone and --weak-vlm are mutually exclusive")
 
     if args.backbone:
         all_rows = _backbone_all(args.workers)
@@ -331,6 +407,17 @@ def main() -> None:
             "n_groups",
             "label_f1",
             "concept_f1",
+        ] + _stat_fieldnames()
+    elif args.weak_vlm:
+        all_rows = _weak_vlm_all(args.workers)
+        out_path = Path("results/kstar_sweep_weak_vlm.csv")
+        fieldnames = [
+            "dataset",
+            "config",
+            "n",
+            "k_total",
+            "n_groups",
+            "label_f1",
         ] + _stat_fieldnames()
     else:
         all_rows = _no_backbone_all(args.workers)
