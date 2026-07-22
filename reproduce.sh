@@ -14,8 +14,12 @@
 # Heavy compute uses WORKERS cores (taskset + train.py/sweep.py's --workers;
 # default 10, set e.g. WORKERS=64 on a bigger machine). CLIP feature
 # extraction is skipped when the .npz already exists (it is deterministic and,
-# for CelebA, multi-hour). Set REFIT= to reuse cached models/probes instead of
-# refitting from scratch:  REFIT= ./reproduce.sh
+# for CelebA, multi-hour). Every phase below is idempotent by default: a
+# dataset/regime already fully trained (train.py) or already summarized
+# (sweep.py's CSVs) is skipped entirely, not just internally resumed -- so
+# re-running this script after adding a new dataset/phase doesn't redo
+# earlier ones.  Set REFIT=--refit to force a full refit/resweep from
+# scratch instead:  REFIT=--refit ./reproduce.sh
 #
 # Datasets: cub, celeba, zoo, car, mushroom, nursery, derm7pt, wbcatt (see
 # ccbm.data.DATASETS/BACKBONE_DATASETS). Phase -1 below downloads everything
@@ -28,8 +32,8 @@
 # FileNotFoundError, caught per-dataset) if its data isn't present, so a
 # missing CelebA/Derm7pt doesn't block the rest of the pipeline.
 #
-# Usage:  ./reproduce.sh                  # download what's missing, then fit everything
-#         REFIT= ./reproduce.sh           # reuse any cached models, only (re)build CSVs
+# Usage:  ./reproduce.sh                  # download what's missing, fit/sweep whatever's missing
+#         REFIT=--refit ./reproduce.sh    # force a full refit/resweep, ignoring caches
 #         WORKERS=64 ./reproduce.sh       # use 64 cores instead of the default 10
 #         SKIP_DOWNLOAD=1 ./reproduce.sh  # skip Phase -1 entirely
 
@@ -38,7 +42,7 @@ cd "$(dirname "$0")"
 
 WORKERS="${WORKERS:-10}"
 TASKSET="taskset -c 0-$((WORKERS - 1))"
-REFIT="${REFIT---refit}"   # default: --refit (from scratch); `REFIT=` to reuse caches
+REFIT="${REFIT-}"   # default: empty (reuse/extend caches); `REFIT=--refit` to force from scratch
 
 # --- Phase -1: download datasets (idempotent, skipped if already present) ---
 if [ -z "${SKIP_DOWNLOAD:-}" ]; then
@@ -146,6 +150,24 @@ else
     echo "  skipping for now -- later phases will skip Derm7pt too."
 fi
 
+# Concept vocabularies for the Q3 (large-vocabulary, weak-supervision) setup:
+# recovered as-is from the LF-CBM and VLG-CBM releases (see score_concepts.py).
+mkdir -p datasets/concept_vocabularies
+download_vocab() {
+    local name="$1" url="$2"
+    local dest="datasets/concept_vocabularies/$name"
+    if [ -f "$dest" ]; then
+        echo "  $dest already present, skipping"
+        return
+    fi
+    echo "  downloading $name..."
+    curl -sL --fail "$url" -o "$dest" || echo "  WARNING: failed to download $name"
+}
+download_vocab lfcbm_cub_filtered.txt \
+    "https://raw.githubusercontent.com/Trustworthy-ML-Lab/Label-free-CBM/main/data/concept_sets/cub_filtered.txt"
+download_vocab vlgcbm_cub_filtered.txt \
+    "https://raw.githubusercontent.com/Trustworthy-ML-Lab/VLG-CBM/main/concept_files/cub_filtered.txt"
+
 echo
 fi  # SKIP_DOWNLOAD
 
@@ -209,10 +231,41 @@ extract_features derm7pt Derm7pt meta/meta.csv "$CONVNEXT_MODEL" "$CONVNEXT_MODE
 extract_features wbcatt WBCAtt PBC_dataset_normal_DIB "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
 extract_features wbcatt WBCAtt PBC_dataset_normal_DIB "$CONVNEXT_MODEL" "$CONVNEXT_MODEL_SLUG"
 
+# --- Phase 1.5: zero-shot concept scores (Q3: large vocabulary, weak supervision) --
+# See score_concepts.py and MESSAGE.md's Q3. clip-cutoff=0.25 matches LF-CBM's own
+# released default for dropping low-similarity concepts.
+echo "### Phase 1.5: zero-shot concept scores (skipped if CUB features/vocab aren't present) ###"
+score_concepts() {
+    local vocab="$1"
+    local vocab_path="datasets/concept_vocabularies/$vocab"
+    local out="features/cub_${CLIP_MODEL_SLUG}_${vocab%.txt}_scores.npz"
+    if [ -f "$out" ]; then
+        echo "  $out already present, skipping"
+        return
+    fi
+    if [ ! -f "$vocab_path" ]; then
+        echo "  (skipping $vocab scoring -- $vocab_path not present)"
+        return
+    fi
+    if [ ! -f "features/cub_${CLIP_MODEL_SLUG}_clip.npz" ]; then
+        echo "  (skipping $vocab scoring -- CUB CLIP features not present)"
+        return
+    fi
+    $TASKSET uv run --extra features --extra "$ACCEL" python score_concepts.py \
+        --dataset cub --vocab "$vocab_path" --model "$CLIP_MODEL" --device "$DEVICE" \
+        --clip-cutoff 0.25
+}
+score_concepts lfcbm_cub_filtered.txt
+score_concepts vlgcbm_cub_filtered.txt
+
 # --- Phase 2: no-backbone inference layers (Table 2 Support/Footprint + models)
 echo "### Phase 2: no-backbone inference layers (skipped per-dataset if its data isn't present) ###"
 train_no_backbone() {
     local dataset="$1" data_dir="$2" marker="$3"
+    if [ -z "$REFIT" ] && [ -f "results/${dataset}_no_backbone.csv" ]; then
+        echo "  results/${dataset}_no_backbone.csv already present, skipping $dataset"
+        return
+    fi
     if [ ! -e "datasets/$data_dir/$marker" ]; then
         echo "  (skipping $dataset -- datasets/$data_dir/$marker not present)"
         return
@@ -232,6 +285,10 @@ train_no_backbone wbcatt WBCAtt pbc_attr_v1_train.csv
 echo "### Phase 3: real-backbone concept probe + inference layers (skipped per-dataset if its features aren't present) ###"
 train_backbone() {
     local dataset="$1"
+    if [ -z "$REFIT" ] && [ -f "models/${dataset}_backbone/dense.pkl" ] && [ -f "models/${dataset}_backbone/_probe.pkl" ]; then
+        echo "  models/${dataset}_backbone/{dense,_probe}.pkl already present, skipping --backbone $dataset"
+        return
+    fi
     if [ ! -f "features/${dataset}_${CLIP_MODEL_SLUG}_clip.npz" ]; then
         echo "  (skipping --backbone $dataset -- features/${dataset}_${CLIP_MODEL_SLUG}_clip.npz not present)"
         return
@@ -244,10 +301,20 @@ train_backbone derm7pt
 train_backbone wbcatt
 
 # --- Phase 4: k*/grow-shrink sweeps (Table 2 + Table 3 k* columns) -----------
-# sweep.py skips any dataset whose models/features aren't present, per-dataset.
+# sweep.py skips any dataset whose models/features aren't present, per-dataset;
+# rewrites its whole output CSV every invocation (no per-dataset resumption), so
+# skip the invocation entirely if that CSV already exists and REFIT wasn't forced.
 echo "### Phase 4: k*/grow-shrink sweeps ###"
-$TASKSET uv run python sweep.py --workers "$WORKERS"             # -> results/kstar_sweep.csv          (Table 2)
-$TASKSET uv run python sweep.py --workers "$WORKERS" --backbone  # -> results/kstar_sweep_backbone.csv (Table 3)
+run_sweep() {
+    local extra_args="$1" out="$2"
+    if [ -z "$REFIT" ] && [ -f "$out" ]; then
+        echo "  $out already present, skipping (sweep.py $extra_args)"
+        return
+    fi
+    $TASKSET uv run python sweep.py --workers "$WORKERS" $extra_args
+}
+run_sweep "" "results/kstar_sweep.csv"                 # -> Table 2
+run_sweep "--backbone" "results/kstar_sweep_backbone.csv"  # -> Table 3
 
 # --- Phase 5: sparsity plots -------------------------------------------------
 echo "### Phase 5: plots -> paper/figures/kstar_*.pdf ###"
