@@ -53,18 +53,6 @@ from ccbm.paths import model_dir
 
 _N_SAMPLE = 1000  # per-dataset test-instance subsample size, both regimes
 _GROW_SHRINK_SEEDS = ("weight", "activation", "product")
-# CUB no-backbone is trimmed to the 8 configs shown in the paper's table; every other
-# dataset uses all of its cached configs.
-_CUB_TABLE2_CONFIGS = [
-    "dense",
-    "lasso_lam1.0",
-    "lasso_lam10.0",
-    "grouplasso_lam0.001",
-    "grouplasso_lam0.003",
-    "grouplasso_lam0.01",
-    "grouplasso_lam0.02",
-    "grouplasso_lam0.03",
-]
 _STAT_COLS = ["act", "wei", "prod", "gs"]
 
 
@@ -147,9 +135,7 @@ def run(name: str, W, b, C_sub, y_sub, groups, k_total: int, workers: int = 10) 
     return row
 
 
-def _list_configs(cache_dir: str, explicit: list[str] | None = None) -> list[str]:
-    if explicit is not None:
-        return explicit
+def _list_configs(cache_dir: str) -> list[str]:
     stems = [
         p.stem for p in Path(cache_dir).glob("*.pkl") if not p.stem.startswith("_")
     ]
@@ -159,14 +145,12 @@ def _list_configs(cache_dir: str, explicit: list[str] | None = None) -> list[str
 # --- no-backbone regime -------------------------------------------------------
 
 
-def _sweep_no_backbone(
-    name, loader_fn, cache_dir, n_sample, configs=None, workers=10
-) -> list[dict]:
+def _sweep_no_backbone(name, loader_fn, cache_dir, n_sample, workers=10) -> list[dict]:
     print(f"\nLoading {name}...", flush=True)
     C, y, is_train, groups = loader_fn()
     C_te, y_te = C[~is_train], y[~is_train]
     rows = []
-    for config in _list_configs(cache_dir, configs):
+    for config in _list_configs(cache_dir):
         pkl = Path(cache_dir) / f"{config}.pkl"
         if not pkl.exists():
             print(f"  (skipping {config}: {pkl} not found)", flush=True)
@@ -215,29 +199,29 @@ def _no_backbone_all(workers: int) -> dict[str, list[dict]]:
         keep = d.split != 1  # exclude val (a no-op for datasets with none, e.g. all but CelebA)
         return d.concept_labels[keep], d.labels[keep], (d.split == 0)[keep], d.attribute_groups
 
-    # (dataset key, display name, configs) -- sorted fastest -> slowest (by
+    # (dataset key, display name) -- sorted fastest -> slowest (by
     # concept/group count, the main cost driver). n_sample=_N_SAMPLE
     # throughout; _sweep_no_backbone caps it at the actual test-set size
     # (e.g. Zoo's 21), so this is safe even for tiny datasets.
     specs = [
-        ("celeba", "CelebA", None),
-        ("zoo", "Zoo", None),
-        ("car", "Car Eval", None),
-        ("nursery", "Nursery", None),
-        ("derm7pt", "Derm7pt", None),
-        ("mushroom", "Mushroom", None),
-        ("wbcatt", "WBCAtt", None),
-        ("cub", "CUB", _CUB_TABLE2_CONFIGS),
+        ("celeba", "CelebA"),
+        ("zoo", "Zoo"),
+        ("car", "Car Eval"),
+        ("nursery", "Nursery"),
+        ("derm7pt", "Derm7pt"),
+        ("mushroom", "Mushroom"),
+        ("wbcatt", "WBCAtt"),
+        ("cub", "CUB"),
     ]
     return {
         key: _sweep_or_skip(
             name,
-            lambda key=key, name=name, configs=configs: _sweep_no_backbone(
+            lambda key=key, name=name: _sweep_no_backbone(
                 name, lambda key=key: tab(key), model_dir(key, backbone=False), _N_SAMPLE,
-                configs=configs, workers=workers,
+                workers=workers,
             ),
         )
-        for key, name, configs in specs
+        for key, name in specs
     }
 
 
