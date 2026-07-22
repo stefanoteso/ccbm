@@ -38,10 +38,29 @@ gpu = [
     "torch",
     "torchvision",
 ]
+# For the outer-approx bound-propagation benchmark (bench_outer_approx.py):
+# certified IBP/CROWN bound propagation over ConvNext-Base, via auto_LiRPA
+# rather than hand-rolling interval/linear bound rules per layer type.
+outer-approx = [
+    "auto-lirpa",
+]
 [tool.uv]
 conflicts = [
     [{ extra = "cpu" }, { extra = "gpu" }],
 ]
+
+# auto-lirpa's own declared metadata pins torch<2.12 and requires-python
+# ~=3.11.0 (stale -- its actual code has no such ceiling; upstream just
+# hasn't cut a release matching current torch/python). Overriding its
+# *metadata* here (rather than a blanket [tool.uv] override-dependencies)
+# keeps our own torch requirement's index routing intact -- a blanket
+# override lost the extra="cpu"/"gpu" -> pytorch-cpu/cu132 index mapping in
+# tool.uv.sources below, silently pulling torch's default CUDA-bundled PyPI
+# wheel (nvidia-cublas/cudnn, ~1.2GB) instead of our pinned lightweight one.
+[[tool.uv.dependency-metadata]]
+name = "auto-lirpa"
+version = "0.7.2"
+requires-dist = ["numpy>=2.0.0", "packaging>=20.0", "tqdm>=4.67.3", "graphviz>=0.21", "appdirs>=1.4.4"]
 
 [tool.uv.sources]
 torch = [
@@ -52,6 +71,7 @@ torchvision = [
     { index = "pytorch-cpu", extra = "cpu" },
     { index = "pytorch-cu132", extra = "gpu" },
 ]
+auto-lirpa = { git = "https://github.com/Verified-Intelligence/auto_LiRPA.git" }
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
