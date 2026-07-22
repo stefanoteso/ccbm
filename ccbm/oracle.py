@@ -12,8 +12,8 @@ closed form (no LP solver needed), following an approach cross-checked
 against LP/brute-force in tests/test_oracle.py.
 
 The box (l, u) is passed in explicitly rather than baked into the model, so
-swapping the empirical scaffolding box in ccbm.outer_approx for a certified
-one later is a no-op here.
+callers are free to choose whatever box the experiment calls for (e.g. the
+[0,1] box used throughout for the universal certificate).
 """
 
 from __future__ import annotations

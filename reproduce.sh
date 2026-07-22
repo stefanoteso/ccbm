@@ -197,15 +197,9 @@ PY
 # --- Phase 1: CLIP features (needed for the real-backbone table only) --------
 echo "### Phase 1: CLIP feature extraction (skipped if already cached, or if the dataset's images aren't present) ###"
 # ViT-L-14-quickgelu (OpenAI's original weights) is what every reported
-# result/table uses (Phase 3 below only reads this one -- see
-# ccbm.features.DEFAULT_CLIP_MODEL). ConvNext-Base (LAION-trained) is for
-# the future natural-CAXp outer-approximation work; extracted here too
-# (both go through open_clip -- see embed.py) purely so it's ready in
-# advance and this script doesn't need a second full run later.
+# result/table uses -- see ccbm.features.DEFAULT_CLIP_MODEL.
 CLIP_MODEL="ViT-L-14-quickgelu"
 CLIP_MODEL_SLUG="vit-l-14-quickgelu"  # must match ccbm.features.feature_path's model.lower()
-CONVNEXT_MODEL="ConvNext-Base"
-CONVNEXT_MODEL_SLUG="convnext-base"
 DEVICE="cpu"                      # or cuda
 ACCEL="cpu"                       # or gpu; must match DEVICE (see pyproject.toml's cpu/gpu extras)
 
@@ -223,13 +217,9 @@ extract_features() {
         --dataset "$dataset" --model "$model" --device "$DEVICE"
 }
 extract_features cub CUB_200_2011 attributes.txt "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
-extract_features cub CUB_200_2011 attributes.txt "$CONVNEXT_MODEL" "$CONVNEXT_MODEL_SLUG"
 extract_features celeba CelebA list_attr_celeba.csv "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
-extract_features celeba CelebA list_attr_celeba.csv "$CONVNEXT_MODEL" "$CONVNEXT_MODEL_SLUG"
 extract_features derm7pt Derm7pt meta/meta.csv "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
-extract_features derm7pt Derm7pt meta/meta.csv "$CONVNEXT_MODEL" "$CONVNEXT_MODEL_SLUG"
 extract_features wbcatt WBCAtt PBC_dataset_normal_DIB "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
-extract_features wbcatt WBCAtt PBC_dataset_normal_DIB "$CONVNEXT_MODEL" "$CONVNEXT_MODEL_SLUG"
 
 # --- Phase 1.5: zero-shot concept scores (Q3: large vocabulary, weak supervision) --
 # See score_concepts.py and MESSAGE.md's Q3. clip-cutoff=0.25 matches LF-CBM's own

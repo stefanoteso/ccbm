@@ -1,15 +1,9 @@
 """Extract CLIP features for supported (image-based) datasets.
 
-Both MODELS go through open_clip. ViT-L-14-quickgelu/pretrained="openai" is
-the default -- used by every reported result/table -- and is OpenAI's
-original released checkpoint (open_clip's "openai" tag exists specifically
-to load those original weights rather than a LAION retrain). ConvNext-Base
-is kept for the natural-CAXp outer-approximation work (see the task list),
-where a conv-only backbone is expected to propagate IBP/zonotope bounds far
-more tightly than ViT's self-attention does -- note it IS a different
-training run (LAION-2B, no OpenAI-released ConvNext-CLIP exists), so any
-future comparison between the two also carries a training-data confound,
-not just an architecture one.
+Goes through open_clip. ViT-L-14-quickgelu/pretrained="openai" -- used by
+every reported result/table -- is OpenAI's original released checkpoint
+(open_clip's "openai" tag exists specifically to load those original weights
+rather than a LAION retrain).
 
 Requires the `features` optional dependency group plus an accelerator group,
 `cpu` or `gpu` (mutually exclusive -- see pyproject.toml's tool.uv.sources,
@@ -18,7 +12,6 @@ which points `gpu` at CUDA 13.2 wheels).
 Usage:
     uv run --extra features --extra cpu python embed.py --dataset cub --model ViT-L-14-quickgelu
     uv run --extra features --extra gpu python embed.py --dataset celeba --model ViT-L-14-quickgelu --device cuda
-    uv run --extra features --extra cpu python embed.py --dataset cub --model ConvNext-Base
 """
 
 from __future__ import annotations
@@ -38,11 +31,8 @@ from ccbm.data import BACKBONE_DATASETS
 from ccbm.features import chunk_dir, feature_path, save_features
 
 # open_clip (model, pretrained) tag, keyed by our own MODELS name.
-# convnext_base_w / laion2b_s13b_b82k is LAION's standard ConvNext-B CLIP
-# release (no OpenAI-trained ConvNext-CLIP checkpoint exists).
 _OPEN_CLIP_MODELS = {
     "ViT-L-14-quickgelu": ("ViT-L-14-quickgelu", "openai"),
-    "ConvNext-Base": ("convnext_base_w", "laion2b_s13b_b82k"),
 }
 MODELS = list(_OPEN_CLIP_MODELS)
 

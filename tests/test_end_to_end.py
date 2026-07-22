@@ -9,7 +9,6 @@ from ccbm.certify import min_universal_caxp
 from ccbm.heuristics import topk_activation, topk_product, topk_weight
 from ccbm.model import fit_concept_probe, fit_inference_layer
 from ccbm.oracle import grow_shrink, oracle
-from ccbm.outer_approx import empirical_box
 
 
 def _toy_adapter(n=300, d=6, k=8, m=5, seed=0):
@@ -40,7 +39,7 @@ def test_q1_style_pipeline_runs_and_produces_sane_fractions():
     adapter, Z_te = _toy_adapter()
     C_hat = adapter.concepts(Z_te)
     y_hat = adapter.predict_batch(C_hat)
-    l, u = empirical_box(C_hat)
+    l, u = np.zeros(C_hat.shape[1]), np.ones(C_hat.shape[1])
 
     k = 3
     results = []
@@ -55,8 +54,7 @@ def test_q1_style_pipeline_runs_and_produces_sane_fractions():
     fracs = np.mean(results, axis=0)
     assert 0.0 <= fracs[0] <= 1.0
     assert 0.0 <= fracs[1] <= 1.0
-    # natural (oracle over the empirical box, which contains the training
-    # points by construction) should never be *less* permissive than universal.
+    # oracle over the [0,1] box should never be *less* permissive than universal.
     universal_flags = [u for u, _ in results]
     natural_flags = [n for _, n in results]
     for uf, nf in zip(universal_flags, natural_flags):
@@ -68,7 +66,7 @@ def test_q2_style_pipeline_produces_valid_weak_caxps():
     adapter, Z_te = _toy_adapter()
     C_hat = adapter.concepts(Z_te)
     y_hat = adapter.predict_batch(C_hat)
-    l, u = empirical_box(C_hat)
+    l, u = np.zeros(C_hat.shape[1]), np.ones(C_hat.shape[1])
 
     for c, y in list(zip(C_hat, y_hat))[:10]:
         y = int(y)
@@ -112,7 +110,7 @@ def test_oracle_rejects_logit_valued_group_concepts():
     adapter, Z_te = _toy_adapter()
     C_hat = adapter.concepts(Z_te)
     y_hat = adapter.predict_batch(C_hat)
-    l, u = empirical_box(C_hat)
+    l, u = np.zeros(C_hat.shape[1]), np.ones(C_hat.shape[1])
 
     c, y = C_hat[0].copy(), int(y_hat[0])
     group = adapter.concept_groups[0]
