@@ -49,9 +49,9 @@ def test_inference_layer_dense_vs_sparse():
     assert W_sparse.shape == (4, 6)
     # A strong L1 penalty must produce genuine EXACT zeros. Asserting a
     # strictly-positive exact-zero count (not just ">= dense") is deliberate:
-    # it fails if the sparse fit silently degrades to L2 (no exact zeros),
-    # which is the failure mode if the sklearn>=1.8 pin is lost and l1_ratio
-    # stops implying L1 -- see fit_inference_layer.
+    # it fails if the sparse fit's soft-thresholding prox silently stops
+    # zeroing (see ccbm.group_lasso.fit_lasso_layer, which fit_inference_layer
+    # delegates to for sparse=True).
     assert np.sum(W_sparse == 0) > 0
     assert np.sum(W_sparse == 0) > np.sum(W_dense == 0)
 

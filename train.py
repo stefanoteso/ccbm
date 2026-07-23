@@ -72,12 +72,40 @@ from ccbm.model import concept_f1, fit_concept_probe, fit_inference_layer, label
 from ccbm.paths import csv_path, model_dir, model_dir_vlm
 from ccbm.vlm import fit_weak_probe
 
-# Coarse log-grids for the Lasso/group-lasso F1-degradation anchor search
-# (pick_sparsity_anchors below), used by _pick_lam whenever
-# --lasso-lam/--group-lasso-lam isn't given explicitly, so the anchors track
-# the current training setup instead of a hand-picked grid that can go stale.
-LASSO_SCAN_GRID = [0.333, 1.0, 3.33, 10.0, 33.3, 100.0, 333.0, 1000.0]
-GLASSO_SCAN_GRID = [0.001, 0.003, 0.01, 0.02, 0.03, 0.05, 0.1, 0.2]
+# Cap on epochs/iterations for the anchor-search SCAN specifically (see
+# _fit_and_eval/_pick_lam below), deliberately much smaller than train.py's
+# own --max-iter (a genuine convergence cap for the FINAL, reported/cached
+# fit): the scan only needs a rough F1/support ranking across many
+# candidates to pick anchors, not converged models, so running every
+# candidate to the full --max-iter (as before) wasted most of the scan's
+# cost on precision nobody uses.
+_SCAN_MAX_ITER = 200
+
+
+def _dense_log_grid(lo: float, hi: float, n: int = 20, mid_bias: float = 1.6) -> list[float]:
+    """`n` points spanning [lo, hi], log-spaced but denser toward the middle
+    of the log range (mid_bias > 1 concentrates points there). The F1-vs-
+    lambda transition is often a narrow, steep region somewhere in the
+    middle of a wide sweep (weak lambda: dense-like F1; strong lambda:
+    collapsed) -- a plain geomspace can straddle that region with a gap on
+    both sides, which is exactly what starved pick_sparsity_anchors's
+    target-snapping of the CUB weak-vlm sweep (only 1-2 distinct non-
+    collapsed anchors surviving dedup)."""
+    u = np.linspace(-1.0, 1.0, n)
+    warped = np.sign(u) * np.abs(u) ** mid_bias
+    log_lo, log_hi = np.log(lo), np.log(hi)
+    log_mid, half_span = (log_lo + log_hi) / 2, (log_hi - log_lo) / 2
+    return sorted(np.exp(log_mid + warped * half_span).tolist())
+
+
+# Seed lambda for _find_collapse_bracket's per-run adaptive search (below):
+# deliberately far below any collapse point ever observed (empirically,
+# across datasets/regimes, collapse ranges from ~1e-4 (CUB weak-vlm, noisy
+# ungrouped zero-shot CLIP scores) to ~1e-2 (CUB ground-truth) for Lasso,
+# and from ~1e-3 to ~0.1-ish for group-lasso) -- just needs to be safely
+# "still dense" so the search's first step is informative.
+_LASSO_SEED_LAM = 1e-7
+_GLASSO_SEED_LAM = 1e-6
 
 
 def build_configs(lasso_lam, group_lasso_lam=()) -> list[tuple[str, str, float]]:
@@ -95,21 +123,21 @@ def fit_layer(
     Chat_tr: np.ndarray,
     y_tr: np.ndarray,
     args: argparse.Namespace,
+    max_iter: int | None = None,
 ):
-    """Solver dispatch shared by both regimes. --max-iter means different
-    things depending on kind: for dense/grouplasso it's a genuine convergence
-    cap; for L1 (SAGA) it's effectively a sparsity-pattern cap, since weak
-    penalties on near-separable data (the --backbone regime especially) won't
-    fully converge within any practical cap anyway and only the sparsity
-    pattern matters."""
+    """Solver dispatch shared by both regimes. `max_iter` defaults to
+    args.max_iter (the genuine convergence cap for the final, reported/
+    cached fit) but callers doing a cheap approximate scan (_fit_and_eval,
+    via _pick_lam) pass a much smaller override -- see _SCAN_MAX_ITER."""
+    max_iter = args.max_iter if max_iter is None else max_iter
     if kind == "grouplasso":
-        return fit_group_lasso_layer(Chat_tr, y_tr, lam=param, max_iter=args.max_iter)
+        return fit_group_lasso_layer(Chat_tr, y_tr, lam=param, max_iter=max_iter)
     return fit_inference_layer(
         Chat_tr,
         y_tr,
         sparse=(kind == "l1"),
         lam=param,
-        max_iter=args.max_iter,
+        max_iter=max_iter,
         verbose=args.backbone,
     )
 
@@ -124,17 +152,83 @@ def _fit_and_eval(
     args: argparse.Namespace,
 ) -> tuple[float, float]:
     """Module-level (not a closure) so it's picklable for ProcessPoolExecutor
-    -- used by _pick_lam to fit every anchor-search candidate in parallel."""
-    W, b = fit_layer(kind, lam, C_tr, y_tr, args)
+    -- used by _pick_lam to fit every anchor-search candidate in parallel.
+    Uses _SCAN_MAX_ITER, not args.max_iter: only the relative F1/support
+    ranking across candidates matters here, not a converged model."""
+    W, b = fit_layer(kind, lam, C_tr, y_tr, args, max_iter=_SCAN_MAX_ITER)
     f1 = label_f1(y_te, np.argmax(C_te @ W.T + b, axis=1))
     support = float(np.mean(np.sum(W != 0, axis=1)))
     return f1, support
 
 
+def _find_collapse_bracket(
+    kind: str,
+    C_tr: np.ndarray,
+    y_tr: np.ndarray,
+    C_te: np.ndarray,
+    y_te: np.ndarray,
+    args: argparse.Namespace,
+    lam0: float,
+    growth: float = 3.0,
+    max_steps: int = 30,
+) -> tuple[float, float]:
+    """Exponential search from `lam0` (x`growth` each step, so `lam0` must be
+    small enough that the fit is still essentially unpenalized -- see the
+    _LASSO_SEED_LAM/_GLASSO_SEED_LAM seeds) for the lambda range bracketing
+    THIS training run's whole sparsification transition. Returns (lo, hi):
+    `lo` is the first lambda tried where support has visibly started
+    dropping (<0.95x the near-lam0 baseline support) -- NOT lam0 itself,
+    which would leave most of a wide search range wasted below where
+    anything happens; `hi` is the first lambda where support hits exactly
+    zero (every weight zeroed -- a plain constant predictor).
+
+    Both ends are found from the SAME exponential walk (no extra fits):
+    tracking only the walk's last two steps (as an earlier version of this
+    function did) anchors `hi` correctly but leaves `lo` one exponential
+    step below `hi` regardless of how much EARLIER the real, gradual
+    degradation actually started -- e.g. on Zoo, support was already
+    falling by lam~0.01 while collapse (support==0) didn't hit until
+    lam~0.4, a 40x-wide real transition that a last-two-steps bracket would
+    have missed almost entirely, again starving pick_sparsity_anchors of
+    distinct targets to snap to.
+
+    Threshold is on SUPPORT, not F1: macro F1's chance-level floor depends
+    on the dataset's class count/imbalance (e.g. ~0.08 on Zoo's 7 classes),
+    so a fixed F1-ratio threshold either never triggers on some datasets or
+    triggers too early on others -- support is the actual, dataset-
+    independent quantity this search cares about.
+
+    Needed because the collapse THRESHOLD (in lambda) varies by orders of
+    magnitude across datasets/regimes under FISTA (e.g. ~30-100x between
+    CUB's ground-truth concepts and its zero-shot-CLIP weak-vlm scores) --
+    no single fixed absolute lambda range has good resolution in the right
+    place for both, which is exactly what starved the old fixed-grid scan
+    down to only 1-2 genuinely distinct anchors on some datasets.
+    Sequential (each step depends on the last), but cheap: every fit is
+    capped at _SCAN_MAX_ITER, and it terminates in ~10-15 steps in
+    practice."""
+    lam = lam0
+    trace: list[tuple[float, float]] = []  # (lam, support), lam0 first
+    for _ in range(max_steps):
+        _, support = _fit_and_eval(kind, lam, C_tr, y_tr, C_te, y_te, args)
+        trace.append((lam, support))
+        if support <= 0.0:
+            break
+        lam *= growth
+
+    baseline_support = trace[0][1]
+    lo = next(
+        (lam for lam, supp in trace if baseline_support > 0 and supp < 0.95 * baseline_support),
+        trace[0][0],
+    )
+    hi = next((lam for lam, supp in trace if supp <= 0.0), trace[-1][0])
+    return lo, hi
+
+
 def pick_sparsity_anchors(
     scanned: list[tuple[float, float, float]],
     dense_f1: float,
-    targets: tuple[float, ...] = (0.99, 0.95, 0.90),
+    targets: tuple[float, ...] = (0.99, 0.95, 0.90, 0.80, 0.70, 0.60, 0.50),
     collapse_frac: float = 0.5,
 ) -> list[tuple[float, float, float]]:
     """Given an already-scanned [(param, f1, support), ...] list, pick
@@ -182,11 +276,12 @@ def _pick_lam(
     given explicitly (an explicit value is always respected as-is);
     group-lasso is never auto-scanned on a dataset with no attribute groups.
 
-    Every candidate (dense baseline + full Lasso grid + full group-lasso
-    grid) is independent of every other, so they're all dispatched to a
-    shared process pool at once (args.workers processes) rather than fit
-    one at a time -- each fit is single-threaded sklearn/FISTA, so a
-    sequential scan leaves the rest of a many-core machine idle."""
+    First locates each axis's collapse bracket (_find_collapse_bracket,
+    sequential but cheap), THEN dispatches the fine 20-point grid inside
+    that per-run bracket to a shared process pool at once (args.workers
+    processes) -- each fit is single-threaded sklearn/FISTA, so a
+    sequential scan of the fine grid would leave the rest of a many-core
+    machine idle."""
     need_lasso = args.lasso_lam is None
     need_glasso = args.group_lasso_lam is None and bool(groups)
     lasso_lam = args.lasso_lam
@@ -194,12 +289,27 @@ def _pick_lam(
     if not (need_lasso or need_glasso):
         return lasso_lam, glasso_lam
 
-    jobs: list[tuple[str, float]] = [("dense", 1.0)]
-    if need_lasso:
-        jobs += [("l1", lam) for lam in LASSO_SCAN_GRID]
-    if need_glasso:
-        jobs += [("grouplasso", lam) for lam in GLASSO_SCAN_GRID]
+    dense_f1, _ = _fit_and_eval("dense", 1.0, C_tr, y_tr, C_te, y_te, args)
+    print(f"  auto-anchor search: dense F1={dense_f1:.4f}", flush=True)
 
+    lasso_grid: list[float] = []
+    glasso_grid: list[float] = []
+    if need_lasso:
+        lo, hi = _find_collapse_bracket(
+            "l1", C_tr, y_tr, C_te, y_te, args, lam0=_LASSO_SEED_LAM
+        )
+        lasso_grid = _dense_log_grid(lo, hi)
+        print(f"  Lasso collapse bracket: [{lo:.3g}, {hi:.3g}]", flush=True)
+    if need_glasso:
+        lo, hi = _find_collapse_bracket(
+            "grouplasso", C_tr, y_tr, C_te, y_te, args, lam0=_GLASSO_SEED_LAM
+        )
+        glasso_grid = _dense_log_grid(lo, hi)
+        print(f"  group-lasso collapse bracket: [{lo:.3g}, {hi:.3g}]", flush=True)
+
+    jobs = [("l1", lam) for lam in lasso_grid] + [
+        ("grouplasso", lam) for lam in glasso_grid
+    ]
     print(
         f"  auto-anchor search: fitting {len(jobs)} candidates across "
         f"up to {args.workers} worker processes...",
@@ -217,16 +327,13 @@ def _pick_lam(
         for fut in as_completed(futs):
             results[futs[fut]] = fut.result()
 
-    dense_f1 = results[("dense", 1.0)][0]
-    print(f"  auto-anchor search: dense F1={dense_f1:.4f}", flush=True)
-
     if need_lasso:
-        scanned = [(lam, *results[("l1", lam)]) for lam in LASSO_SCAN_GRID]
+        scanned = [(lam, *results[("l1", lam)]) for lam in lasso_grid]
         anchors = pick_sparsity_anchors(scanned, dense_f1)
         lasso_lam = [lam for lam, _, _ in anchors]
         print(f"  auto-picked Lasso lambda anchors: {lasso_lam}", flush=True)
     if need_glasso:
-        scanned = [(lam, *results[("grouplasso", lam)]) for lam in GLASSO_SCAN_GRID]
+        scanned = [(lam, *results[("grouplasso", lam)]) for lam in glasso_grid]
         anchors = pick_sparsity_anchors(scanned, dense_f1)
         glasso_lam = [lam for lam, _, _ in anchors]
         print(f"  auto-picked group-lasso lambda anchors: {glasso_lam}", flush=True)

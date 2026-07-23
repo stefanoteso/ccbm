@@ -160,42 +160,31 @@ def fit_inference_layer(
     activations (logits for ungrouped concepts, probabilities for grouped
     ones) -> class.
 
-    `lam` is the regularization STRENGTH (larger = sparser), matching
-    ccbm.group_lasso's convention -- the inverse of sklearn's own `C`
-    (C = 1/lam is passed to LogisticRegression internally), so Lasso and
-    group-lasso sparsity are dialed the same direction with the same unit.
+    `lam` is the regularization STRENGTH (larger = sparser). The dense path
+    uses sklearn's L-BFGS (lam passed through as C=1/lam); the sparse (L1)
+    path delegates to ccbm.group_lasso.fit_lasso_layer -- the same FISTA
+    engine used for group-lasso, with `lam` in that module's native
+    strength convention directly (no C=1/lam translation needed there),
+    replacing a previous sklearn-SAGA implementation that had no principled
+    early-stopping check on this near-separable data and could take a very
+    long time to hit max_iter (see ccbm.group_lasso's module docstring).
 
     Returns (W, b) with W of shape (m, k), b of shape (m,), matching the
     ccbm.certify / ccbm.oracle convention.
     """
-    C = 1.0 / lam
     if sparse:
-        # l1_ratio=1.0 (with the deprecated `penalty` argument left unset) is
-        # the canonical way to request pure L1 on sklearn >= 1.8, where
-        # `penalty` is deprecated and slated for removal in 1.10 -- passing
-        # penalty="l1" there raises deprecation/inconsistency warnings and will
-        # break outright in 1.10. The REQUIREMENT is sklearn >= 1.8 (pinned in
-        # pyproject.toml): on older sklearn, l1_ratio is ignored unless
-        # penalty="elasticnet", so this call would silently fit L2 (dense) and
-        # invert the whole per-class-L1 sparsity story.
-        # NOTE: same near-separability caveat as the dense path below applies
-        # here too once lam is weak (near 0) -- SAGA can take a very long time
-        # to hit max_iter's worth of epochs on a large multiclass problem.
-        # verbose=1 (sklearn's own per-epoch SAGA logging) makes a slow fit
-        # diagnosable instead of silently hanging.
-        clf = LogisticRegression(
-            l1_ratio=1.0, solver="saga", C=C, max_iter=max_iter, verbose=int(verbose)
-        )
-    else:
-        # NOTE: ground-truth (or otherwise near-perfectly class-predictive)
-        # concept labels can make classes near-linearly-separable, in which
-        # case a very weak penalty (lam near 0, i.e. large C) makes L-BFGS
-        # converge extremely slowly chasing an effectively unbounded optimum.
-        # Callers fitting a "dense" baseline on such data should pass a
-        # moderate lam (e.g. 0.01-1), not one near 0.
-        clf = LogisticRegression(
-            C=C, solver="lbfgs", max_iter=max_iter, verbose=int(verbose)
-        )
+        from ccbm.group_lasso import fit_lasso_layer
+
+        return fit_lasso_layer(C_train, y_train, lam=lam, max_iter=max_iter, verbose=verbose)
+    # NOTE: ground-truth (or otherwise near-perfectly class-predictive)
+    # concept labels can make classes near-linearly-separable, in which
+    # case a very weak penalty (lam near 0, i.e. large C) makes L-BFGS
+    # converge extremely slowly chasing an effectively unbounded optimum.
+    # Callers fitting a "dense" baseline on such data should pass a
+    # moderate lam (e.g. 0.01-1), not one near 0.
+    clf = LogisticRegression(
+        C=1.0 / lam, solver="lbfgs", max_iter=max_iter, verbose=int(verbose)
+    )
     clf.fit(C_train, y_train)
     W, b = clf.coef_, clf.intercept_
     if W.shape[0] == 1:

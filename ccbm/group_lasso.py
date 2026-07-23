@@ -1,34 +1,51 @@
-"""Group-lasso-penalized multinomial logistic regression, solved with FISTA.
+"""Group-lasso- and Lasso-penalized multinomial logistic regression, both
+solved with the same FISTA engine.
 
 No mainstream Python library (sklearn, skglm, groupyr, group-lasso) supports
 a *multinomial* (>2 class) softmax loss with a group-L2 penalty -- they only
 support binary logistic loss with group penalties (see the code review
-discussion this module resolves). This implements it directly.
+discussion this module resolves). This implements it directly, and reuses
+the same solver for plain per-entry L1 (train.py's "l1"/Lasso configs)
+instead of sklearn's SAGA: SAGA has no principled early-stopping check here
+(see fit_inference_layer's historical note about it rarely converging
+within max_iter on near-separable --backbone data) and its own verbose
+per-epoch logging can print a `change: inf` when a strong penalty drives
+every weight to exactly zero (the reported max_change/max_weight ratio is
+then 0/0-adjacent) -- cosmetic, but this FISTA engine's tol-based
+convergence check (shared with the group-lasso path below) doesn't have
+that quirk.
 
-Problem:
+Problem (group-lasso):
     minimize_{W,b}  (1/n) sum_i CE(softmax(C_i @ W.T + b), y_i)
                      + lam * sum_j || W[:, j] ||_2
 
-W has shape (m, k) (m classes, k concepts), b has shape (m,). The penalty
-groups each concept's weight *across all classes* (column j of W) into one
-group -- NOT the one-hot categorical concept-groups used elsewhere in ccbm
-(ccbm.oracle's simplex groups). Driving a whole column to exactly zero means
-no class uses that concept at all: this is the "global" sparsity lever the
-paper's empirical Q2 results say is needed to shrink the universal
+Problem (lasso): same loss, penalty replaced with lam * sum_{j,c} |W[c, j]|
+(plain entrywise L1).
+
+W has shape (m, k) (m classes, k concepts), b has shape (m,). The group
+penalty groups each concept's weight *across all classes* (column j of W)
+into one group -- NOT the one-hot categorical concept-groups used elsewhere
+in ccbm (ccbm.oracle's simplex groups). Driving a whole column to exactly
+zero means no class uses that concept at all: this is the "global" sparsity
+lever the paper's empirical Q2 results say is needed to shrink the universal
 certificate, as opposed to per-class (row-wise) L1, which only zeros
 class-concept pairs independently.
 
 Solver: FISTA (Beck & Teboulle 2009), a proximal gradient method with
 Nesterov-style momentum. The loss's smooth part (multinomial cross-entropy)
-has a known Lipschitz-continuous gradient; the non-smooth part (the group
-penalty) has a closed-form proximal operator (block soft-thresholding), so
-no generic solver/LP/QP is needed -- consistent with the rest of ccbm's
-"closed-form where possible" approach.
+has a known Lipschitz-continuous gradient; the non-smooth part (either
+penalty) has a closed-form proximal operator (block soft-thresholding for
+group-L2, plain soft-thresholding for L1), so no generic solver/LP/QP is
+needed -- consistent with the rest of ccbm's "closed-form where possible"
+approach. Only the prox operator differs between the two penalties; the
+loss/gradient/step-size/momentum loop below is shared.
 """
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
+from typing import Callable
 
 import numpy as np
 
@@ -66,6 +83,13 @@ def _group_soft_threshold(W: np.ndarray, thresh: float) -> np.ndarray:
     return W * scale  # broadcasts (m,k) * (k,)
 
 
+def _l1_soft_threshold(W: np.ndarray, thresh: float) -> np.ndarray:
+    """Proximal operator of thresh * ||W||_1 (entrywise): plain scalar
+    soft-thresholding per entry -- the per-class-L1 (Lasso) analogue of
+    _group_soft_threshold's per-concept-column group-L2 threshold."""
+    return np.sign(W) * np.maximum(np.abs(W) - thresh, 0.0)
+
+
 @dataclass
 class GroupLassoResult:
     W: np.ndarray
@@ -75,16 +99,21 @@ class GroupLassoResult:
     converged: bool
 
 
-def fit_group_lasso_multinomial(
+def _fista_multinomial(
     C: np.ndarray,
     y: np.ndarray,
     lam: float,
-    max_iter: int = 500,
-    tol: float = 1e-7,
-    W_init: np.ndarray | None = None,
-    b_init: np.ndarray | None = None,
+    prox: Callable[[np.ndarray, float], np.ndarray],
+    penalty_value: Callable[[np.ndarray], float],
+    max_iter: int,
+    tol: float,
+    W_init: np.ndarray | None,
+    b_init: np.ndarray | None,
 ) -> GroupLassoResult:
-    """Fit W (m, k), b (m,) minimizing multinomial CE + lam * group-L2(W).
+    """Shared FISTA loop for both penalties below: fit W (m, k), b (m,)
+    minimizing multinomial CE + lam * penalty(W), where `prox` is the
+    penalty's proximal operator and `penalty_value` its scalar value (used
+    only for the reported objective history, not the update itself).
 
     Step size is a fixed 1/L, with L an analytic Lipschitz bound on the
     multinomial loss's gradient: the per-sample logit Hessian
@@ -96,7 +125,8 @@ def fit_group_lasso_multinomial(
     column) must be included in the bound, not just C's. This bound can be
     loose (no problem-specific tightening), but it is always a valid upper
     bound, so plain (non-backtracking) FISTA with step = 1/L is guaranteed
-    to converge.
+    to converge, for either penalty (the bound doesn't depend on which one
+    is used, only on C).
     """
     n, k = C.shape
     m = int(y.max()) + 1
@@ -118,10 +148,9 @@ def fit_group_lasso_multinomial(
     converged = False
     for it in range(1, max_iter + 1):
         loss, grad_W, grad_b = multinomial_loss_and_grad(V_W, V_b, C, Y_onehot)
-        penalty = lam * float(np.linalg.norm(V_W, axis=0).sum())
-        history.append(loss + penalty)
+        history.append(loss + lam * penalty_value(V_W))
 
-        W_new = _group_soft_threshold(V_W - step * grad_W, step * lam)
+        W_new = prox(V_W - step * grad_W, step * lam)
         b_new = V_b - step * grad_b  # b is unpenalized: plain gradient step
 
         t_new = (1.0 + np.sqrt(1.0 + 4.0 * t * t)) / 2.0
@@ -141,6 +170,62 @@ def fit_group_lasso_multinomial(
     )
 
 
+def fit_group_lasso_multinomial(
+    C: np.ndarray,
+    y: np.ndarray,
+    lam: float,
+    max_iter: int = 500,
+    tol: float = 1e-7,
+    W_init: np.ndarray | None = None,
+    b_init: np.ndarray | None = None,
+) -> GroupLassoResult:
+    """Fit W (m, k), b (m,) minimizing multinomial CE + lam * group-L2(W)
+    (each concept-column of W is one group) -- see module docstring."""
+    return _fista_multinomial(
+        C, y, lam,
+        prox=_group_soft_threshold,
+        penalty_value=lambda W: float(np.linalg.norm(W, axis=0).sum()),
+        max_iter=max_iter, tol=tol, W_init=W_init, b_init=b_init,
+    )
+
+
+def fit_lasso_multinomial(
+    C: np.ndarray,
+    y: np.ndarray,
+    lam: float,
+    max_iter: int = 500,
+    tol: float = 1e-7,
+    W_init: np.ndarray | None = None,
+    b_init: np.ndarray | None = None,
+) -> GroupLassoResult:
+    """Fit W (m, k), b (m,) minimizing multinomial CE + lam * ||W||_1
+    (plain per-class-per-concept L1, i.e.\\ train.py's "l1"/Lasso configs) --
+    same FISTA engine as fit_group_lasso_multinomial, only the prox differs.
+    Replaces sklearn's SAGA (see module docstring for why)."""
+    return _fista_multinomial(
+        C, y, lam,
+        prox=_l1_soft_threshold,
+        penalty_value=lambda W: float(np.abs(W).sum()),
+        max_iter=max_iter, tol=tol, W_init=W_init, b_init=b_init,
+    )
+
+
+def _warn_if_not_converged(
+    name: str, lam: float, max_iter: int, result: GroupLassoResult, verbose: bool
+) -> None:
+    if result.converged:
+        return
+    msg = (
+        f"{name}(lam={lam}): did NOT converge in {max_iter} iterations "
+        f"(objective history tail: {result.objective_history[-5:]}); "
+        f"the reported support size may be an overestimate (under-sparsified). "
+        f"Increase max_iter."
+    )
+    if verbose:
+        print(f"WARNING: {msg}")
+    warnings.warn(msg, stacklevel=3)
+
+
 def fit_group_lasso_layer(
     C_train: np.ndarray,
     y_train: np.ndarray,
@@ -155,16 +240,20 @@ def fit_group_lasso_layer(
     if the solver hit max_iter without reaching its convergence tolerance.
     """
     result = fit_group_lasso_multinomial(C_train, y_train, lam, max_iter=max_iter)
-    if not result.converged:
-        msg = (
-            f"fit_group_lasso_layer(lam={lam}): did NOT converge in {max_iter} iterations "
-            f"(objective history tail: {result.objective_history[-5:]}); "
-            f"the reported support size may be an overestimate (under-sparsified). "
-            f"Increase max_iter."
-        )
-        if verbose:
-            print(f"WARNING: {msg}")
-        import warnings
+    _warn_if_not_converged("fit_group_lasso_layer", lam, max_iter, result, verbose)
+    return result.W, result.b
 
-        warnings.warn(msg, stacklevel=2)
+
+def fit_lasso_layer(
+    C_train: np.ndarray,
+    y_train: np.ndarray,
+    lam: float,
+    max_iter: int = 500,
+    verbose: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """ccbm.model.fit_inference_layer-compatible entry point for plain L1
+    (train.py's "l1" configs) -- same convergence-warning convention as
+    fit_group_lasso_layer."""
+    result = fit_lasso_multinomial(C_train, y_train, lam, max_iter=max_iter)
+    _warn_if_not_converged("fit_lasso_layer", lam, max_iter, result, verbose)
     return result.W, result.b
