@@ -4,6 +4,7 @@ from sklearn.linear_model import LogisticRegression
 
 from ccbm.group_lasso import (
     _group_soft_threshold,
+    _l1_soft_threshold,
     fit_group_lasso_multinomial,
     fit_lasso_multinomial,
     multinomial_loss_and_grad,
@@ -72,6 +73,15 @@ def test_group_soft_threshold_zeros_small_columns_only():
     # column 0 shrunk by (1 - 1/5) = 0.8, column 1 zeroed (norm < thresh)
     np.testing.assert_allclose(out[:, 0], W[:, 0] * 0.8)
     np.testing.assert_allclose(out[:, 1], [0.0, 0.0])
+
+
+def test_l1_soft_threshold_zeros_small_entries_only():
+    """Entrywise analogue of test_group_soft_threshold_zeros_small_columns_only:
+    each entry is thresholded independently (no column-wise coupling)."""
+    W = np.array([[3.0, 0.5], [-0.3, 2.0]])
+    out = _l1_soft_threshold(W, thresh=1.0)
+    expected = np.array([[2.0, 0.0], [0.0, 1.0]])  # sign(w) * max(|w| - 1, 0)
+    np.testing.assert_allclose(out, expected)
 
 
 def test_group_soft_threshold_preserves_direction():
