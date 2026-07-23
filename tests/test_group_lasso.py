@@ -1,9 +1,11 @@
 import numpy as np
 import pytest
+from sklearn.linear_model import LogisticRegression
 
 from ccbm.group_lasso import (
     _group_soft_threshold,
     fit_group_lasso_multinomial,
+    fit_lasso_multinomial,
     multinomial_loss_and_grad,
 )
 
@@ -15,6 +17,15 @@ def _group_lasso_objective(W, b, C, y, lam):
     Y[np.arange(C.shape[0]), y] = 1.0
     loss, _, _ = multinomial_loss_and_grad(W, b, C, Y)
     return loss + lam * float(np.linalg.norm(W, axis=0).sum())
+
+
+def _lasso_objective(W, b, C, y, lam):
+    """(mean multinomial CE) + lam * ||W||_1, computed directly."""
+    m = W.shape[0]
+    Y = np.zeros((C.shape[0], m))
+    Y[np.arange(C.shape[0]), y] = 1.0
+    loss, _, _ = multinomial_loss_and_grad(W, b, C, Y)
+    return loss + lam * float(np.abs(W).sum())
 
 
 def _numerical_grad(W, b, C, Y_onehot, eps=1e-6):
@@ -172,3 +183,42 @@ def test_fista_matches_cvxpy_optimum():
     fista_active = np.linalg.norm(res.W, axis=0) > 1e-4
     cvxpy_active = np.linalg.norm(W.value, axis=0) > 1e-4
     np.testing.assert_array_equal(fista_active, cvxpy_active)
+
+
+def test_lasso_matches_sklearn_saga():
+    """Cross-check fit_lasso_multinomial (FISTA, this module's mean-loss +
+    lam * ||W||_1 convention) against sklearn's own SAGA solver
+    (LogisticRegression(solver="saga", l1_ratio=1.0)) on the exact same
+    underlying multinomial-L1 objective -- answering directly whether the
+    solver swap in train.py (SAGA -> FISTA, see ccbm.group_lasso's module
+    docstring) changed what problem gets solved, as opposed to just
+    changing lambda's scale (which it also does, deliberately).
+
+    sklearn's objective is C * sum_i loss_i(w) + ||w||_1 -- UNNORMALIZED by
+    n, unlike this module's mean_loss + lam * penalty -- so the equivalent
+    lam is 1/(C*n), not 1/C. This is exactly why train.py's LASSO_SCAN_GRID
+    needed recalibrating by roughly a factor of n after the solver switch:
+    a scale difference in how lambda is parametrized, not a disagreement
+    about the optimum."""
+    rng = np.random.default_rng(0)
+    n, k, m = 400, 10, 4
+    C = rng.normal(size=(n, k))
+    true_W = rng.normal(size=(m, k))
+    y = np.argmax(C @ true_W.T + 0.3 * rng.normal(size=(n, m)), axis=1)
+
+    for sk_C in (0.1, 1.0, 10.0):
+        clf = LogisticRegression(
+            l1_ratio=1.0, solver="saga", C=sk_C, max_iter=20000, tol=1e-10
+        )
+        clf.fit(C, y)
+
+        lam_equiv = 1.0 / (sk_C * n)
+        res = fit_lasso_multinomial(C, y, lam=lam_equiv, max_iter=20000, tol=1e-10)
+
+        obj_sklearn = _lasso_objective(clf.coef_, clf.intercept_, C, y, lam_equiv)
+        obj_fista = _lasso_objective(res.W, res.b, C, y, lam_equiv)
+        # Objectives should agree at (or near) the optimum. Near-tied L1
+        # solutions can differ slightly in exact support when features are
+        # correlated (multiple near-equivalent optima), so this checks the
+        # objective value -- the quantity that IS unique -- not W itself.
+        assert obj_fista == pytest.approx(obj_sklearn, abs=1e-3)
