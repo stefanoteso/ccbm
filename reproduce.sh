@@ -45,6 +45,11 @@ WORKERS="${WORKERS:-10}"
 TASKSET="taskset -c 0-$((WORKERS - 1))"
 REFIT="${REFIT-}"   # default: empty (reuse/extend caches); `REFIT=--refit` to force from scratch
 
+# --- Phase -2: test suite (run first; `set -e` above aborts the whole script
+# on any failure, so a broken checkout never proceeds to download/train/sweep) --
+echo "### Phase -2: running test suite ###"
+uv run pytest -q
+
 # --- Phase -1: download datasets (idempotent, skipped if already present) ---
 if [ -z "${SKIP_DOWNLOAD:-}" ]; then
 echo "### Phase -1: downloading datasets (skipped where already present) ###"
