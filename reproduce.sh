@@ -258,8 +258,14 @@ score_concepts vlgcbm_cub_filtered.txt
 echo "### Phase 2: no-backbone inference layers (skipped per-dataset if its data isn't present) ###"
 train_no_backbone() {
     local dataset="$1" data_dir="$2" marker="$3"
-    if [ -z "$REFIT" ] && [ -f "results/${dataset}_no_backbone.csv" ]; then
-        echo "  results/${dataset}_no_backbone.csv already present, skipping $dataset"
+    local csv="results/${dataset}_no_backbone.csv"
+    # >1 line (not just -f): train.py writes the header immediately but
+    # appends rows only as each config finishes, so a run killed during
+    # _pick_lam's anchor search (before the first config fits) leaves a
+    # header-only CSV -- `-f` alone would treat that as "already done" and
+    # skip this dataset forever on every future run.
+    if [ -z "$REFIT" ] && [ -f "$csv" ] && [ "$(wc -l < "$csv")" -gt 1 ]; then
+        echo "  $csv already present with data, skipping $dataset"
         return
     fi
     if [ ! -e "datasets/$data_dir/$marker" ]; then
