@@ -57,6 +57,36 @@ class ConceptProbe:
             out[:, group_idx[clf.classes_]] = proba
         return out[0] if Z.ndim == 1 else out
 
+    def raw_activations(self, Z: np.ndarray) -> np.ndarray:
+        """Like .logits() but returns the raw pre-squashing affine scores
+        instead of sigmoid/softmax probabilities: unbounded logits for
+        ungrouped concepts, unbounded per-class decision-function scores for
+        grouped ones. Same underlying probe as .logits(); used for the
+        "concepts as logits" ablation (Prop 2 trap), paired with an
+        unbounded box instead of [0, 1] when checking universal weak-CAXp
+        validity, so the whole pipeline -- inference-layer fit and
+        certification alike -- sees unbounded values instead of squashed
+        ones."""
+        Z2d = Z[None, :] if Z.ndim == 1 else Z
+        out = np.zeros((Z2d.shape[0], self.k), dtype=np.float64)
+        if self.ungrouped_idx.size:
+            out[:, self.ungrouped_idx] = Z2d @ self.W_ungrouped.T + self.b_ungrouped
+        for group_idx, clf in zip(self.groups, self.group_classifiers):
+            if clf is None:
+                out[:, group_idx] = 20.0
+                continue
+            if isinstance(clf, _ConstantGroupClassifier):
+                out[:, group_idx] = -20.0
+                out[:, group_idx[clf.classes_[0]]] = 20.0
+                continue
+            scores = clf.decision_function(Z2d)
+            if scores.ndim == 1:  # binary: single score, positive -> classes_[1]
+                out[:, group_idx[clf.classes_[0]]] = -scores
+                out[:, group_idx[clf.classes_[1]]] = scores
+            else:
+                out[:, group_idx[clf.classes_]] = scores
+        return out[0] if Z.ndim == 1 else out
+
     def hard_labels(self, Z: np.ndarray) -> np.ndarray:
         """(N, k) binary array for F1 evaluation: probability > 0.5 for
         ungrouped concepts, argmax-is-1-rest-0 within each group."""

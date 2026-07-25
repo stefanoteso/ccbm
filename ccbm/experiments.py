@@ -66,11 +66,18 @@ def minimal_k_star(
     y: int,
     c: np.ndarray,
     groups: list[np.ndarray] | None = None,
+    box: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> dict[str, int]:
     """minimal_heuristic_k for all three heuristics (universal certificate:
     each concept free within its own admissible range -- [0, 1] per concept,
     plus the simplex sum=1 for grouped ones). Returns {"activation": k*,
-    "weight": k*, "product": k*}."""
+    "weight": k*, "product": k*}.
+
+    `box`: optional (l, u) override for the per-concept admissible range,
+    e.g. (-inf, +inf) for the "concepts as logits" ablation (Prop 2 trap):
+    without a bounded representation, universal weak-CAXps degenerate.
+    Defaults to [0, 1] per concept (see rationale below), matching every
+    existing caller."""
     k_dim = c.shape[0]
     # [0, 1] per concept, not +-inf: every concept -- grouped (softmax) or
     # ungrouped (sigmoid) -- is a probability by construction (ccbm.model.
@@ -81,7 +88,10 @@ def minimal_k_star(
     # concepts are unaffected either way (that clamp already forces [0, 1]);
     # this only changes ungrouped concepts, which previously got a literal
     # +-inf box despite being sigmoid-bounded.
-    l_box, u_box = np.full(k_dim, 0.0), np.full(k_dim, 1.0)
+    if box is None:
+        l_box, u_box = np.full(k_dim, 0.0), np.full(k_dim, 1.0)
+    else:
+        l_box, u_box = box
     return {
         "activation": minimal_heuristic_k(
             lambda k: topk_activation(c, k), W, b, y, c, l_box, u_box, groups, k_dim
