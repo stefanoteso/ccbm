@@ -11,21 +11,30 @@ comparing two concept-representation endpoints:
     [0, 1]-bounded probabilities, certified with the real simplex groups --
     the fully structured endpoint.
 
-Sparsity is a separate, orthogonal axis: {dense, group-lasso}. Unlike the
-one-hot categorical groups above, ccbm.group_lasso's "group" lasso groups
-each concept's weight *across classes* (one column of W), not by CUB's
-attribute categories -- so it applies identically to both representations
-above with no extra grouping info needed (see ccbm/group_lasso.py's module
-docstring). The "prob" variant reuses cached models/cub_backbone/*.pkl.
+Sparsity is a separate, orthogonal axis: {dense, lasso, group-lasso}. Lasso
+and group-lasso are included SIDE BY SIDE deliberately, to isolate what
+actually matters for Prop 2 (prop:impossible)'s exact-zero condition: it's
+not "training-time sparsification" in general, it's zeroing a concept's
+weight for EVERY class simultaneously. Plain per-class lasso can leave a
+concept's weight nonzero for even one rival class and already fail the
+condition -- and empirically it does: even the sparsest cached CUB lasso
+config (avg 5.4 nonzero weights/class) still has a GLOBAL footprint (any
+class using that concept) of 173/312, because different classes zero out
+different concepts (the "landmine effect", MESSAGE.md). ccbm.group_lasso's
+"group" lasso groups each concept's weight *across classes* (one column of
+W) specifically to avoid this -- so it applies identically to both concept
+representations above with no extra grouping info needed (see
+ccbm/group_lasso.py's module docstring). The "prob" variant reuses cached
+models/cub_backbone/*.pkl.
 
-The "logit" variant needs its OWN group-lasso lambda, not the "prob" one
-reused as-is: raw pre-sigmoid affine scores have a much larger scale (std
-~7.5, |max|~20) than [0, 1]-bounded probabilities, so the same absolute
-lambda that gives the "prob" variant footprint 36/312 leaves "logit"
-completely dense (footprint 312/312) -- a scale mismatch, not a real
-structural difference. _GLASSO_LAM_LOGIT was found by an exponential scan +
-bisection (max_iter=200 per probe) targeting footprint ~36 (matching
-"prob"'s, for a fair visual comparison), then refit once at higher max_iter.
+The "logit" variant needs its OWN lasso/group-lasso lambdas, not the "prob"
+ones reused as-is: raw pre-sigmoid affine scores have a much larger scale
+(std ~7.5, |max|~20) than [0, 1]-bounded probabilities, so the same
+absolute lambda that sparsifies "prob" leaves "logit" completely dense --
+a scale mismatch, not a real structural difference. _LASSO_LAM_LOGIT and
+_GLASSO_LAM_LOGIT were found by an exponential scan + bisection (max_iter=
+200 per probe) targeting a footprint in the same ballpark as the matching
+"prob" config, then refit once at higher max_iter.
 
 Usage:
     uv run python kstar_cdf_cub.py
@@ -51,16 +60,37 @@ import matplotlib.pyplot as plt
 from ccbm.data import DATASETS
 from ccbm.experiments import load_test_features_and_labels, minimal_k_star
 from ccbm.features import feature_path, load_features
-from ccbm.group_lasso import fit_group_lasso_layer
+from ccbm.group_lasso import fit_group_lasso_layer, fit_lasso_layer
 from ccbm.model import fit_concept_probe, fit_inference_layer
 
 _OUT_DIR = Path("plots")
 _MODEL_DIR = Path("models/cub_backbone")
+_LASSO_LAM_PROB = 0.0011909879675212087  # sparsest cached: F1=0.557, footprint 173/312
+_LASSO_LAM_LOGIT = 0.019874006354675084  # scan+bisect: footprint 189/312, avg support/class 36.9
 _GLASSO_LAM_PROB = 0.008141350736257637  # moderate: F1=0.694, footprint 36/312
 _GLASSO_LAM_LOGIT = 0.12010878699419453  # scan+bisect target: footprint ~16-32/312
 _N_SAMPLE = 1000
 _SEED = 0
 _WORKERS = 10
+
+# (sparsity, prob-lambda, logit-lambda, fit_fn, cached-filename-under-prob-lambda)
+_SPARSITY_CONFIGS = [
+    (
+        "dense", 1.0, 1.0,
+        lambda C, y, lam: fit_inference_layer(C, y, sparse=False, lam=lam),
+        "dense.pkl",
+    ),
+    (
+        "lasso", _LASSO_LAM_PROB, _LASSO_LAM_LOGIT,
+        lambda C, y, lam: fit_lasso_layer(C, y, lam, max_iter=5000),
+        f"lasso_lam{_LASSO_LAM_PROB}.pkl",
+    ),
+    (
+        "glasso", _GLASSO_LAM_PROB, _GLASSO_LAM_LOGIT,
+        lambda C, y, lam: fit_group_lasso_layer(C, y, lam, max_iter=5000),
+        f"grouplasso_lam{_GLASSO_LAM_PROB}.pkl",
+    ),
+]
 
 _SERIES = [
     ("activation", "TopK-Act ($k^\\star$)", "o", "#1b9e77"),
@@ -160,14 +190,9 @@ def main() -> None:
     idx = rng.choice(len(y_te), size=min(_N_SAMPLE, len(y_te)), replace=False)
 
     for repr_name, (C_tr, C_te, cert_groups, box) in reprs.items():
-        glasso_lam = _GLASSO_LAM_PROB if repr_name == "prob" else _GLASSO_LAM_LOGIT
-        for sparsity, lam, fit_fn in [
-            ("dense", 1.0, lambda C, y, lam: fit_inference_layer(C, y, sparse=False, lam=lam)),
-            ("glasso", glasso_lam, lambda C, y, lam: fit_group_lasso_layer(C, y, lam, max_iter=5000)),
-        ]:
-            cached_path = _MODEL_DIR / (
-                "dense.pkl" if sparsity == "dense" else f"grouplasso_lam{_GLASSO_LAM_PROB}.pkl"
-            )
+        for sparsity, lam_prob, lam_logit, fit_fn, cached_name in _SPARSITY_CONFIGS:
+            lam = lam_prob if repr_name == "prob" else lam_logit
+            cached_path = _MODEL_DIR / cached_name
             if repr_name == "prob" and cached_path.exists():
                 print(f"[{repr_name}/{sparsity}] loading cached {cached_path}")
                 with open(cached_path, "rb") as f:
