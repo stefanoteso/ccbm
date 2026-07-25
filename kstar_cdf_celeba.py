@@ -39,7 +39,7 @@ from ccbm.experiments import load_test_features_and_labels, minimal_k_star
 from ccbm.features import feature_path, load_features
 from ccbm.model import fit_inference_layer
 
-_OUT_DIR = Path("paper/figures")
+_OUT_DIR = Path("plots")
 _MODEL_DIR = Path("models/celeba_backbone")
 _LASSO_LAM = 0.002940406693291855  # milder of the 2 cached celeba_backbone lassos
 _N_SAMPLE = 1000
