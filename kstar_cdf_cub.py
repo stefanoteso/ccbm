@@ -16,9 +16,16 @@ one-hot categorical groups above, ccbm.group_lasso's "group" lasso groups
 each concept's weight *across classes* (one column of W), not by CUB's
 attribute categories -- so it applies identically to both representations
 above with no extra grouping info needed (see ccbm/group_lasso.py's module
-docstring). The "prob" variant reuses cached models/cub_backbone/*.pkl; the
-"logit" variant is refit fresh at the same lambdas on the independent
-probe's raw activations.
+docstring). The "prob" variant reuses cached models/cub_backbone/*.pkl.
+
+The "logit" variant needs its OWN group-lasso lambda, not the "prob" one
+reused as-is: raw pre-sigmoid affine scores have a much larger scale (std
+~7.5, |max|~20) than [0, 1]-bounded probabilities, so the same absolute
+lambda that gives the "prob" variant footprint 36/312 leaves "logit"
+completely dense (footprint 312/312) -- a scale mismatch, not a real
+structural difference. _GLASSO_LAM_LOGIT was found by an exponential scan +
+bisection (max_iter=200 per probe) targeting footprint ~36 (matching
+"prob"'s, for a fair visual comparison), then refit once at higher max_iter.
 
 Usage:
     uv run python kstar_cdf_cub.py
@@ -49,7 +56,8 @@ from ccbm.model import fit_concept_probe, fit_inference_layer
 
 _OUT_DIR = Path("plots")
 _MODEL_DIR = Path("models/cub_backbone")
-_GLASSO_LAM = 0.008141350736257637  # moderate: F1=0.694, not yet collapsed
+_GLASSO_LAM_PROB = 0.008141350736257637  # moderate: F1=0.694, footprint 36/312
+_GLASSO_LAM_LOGIT = 0.12010878699419453  # scan+bisect target: footprint ~16-32/312
 _N_SAMPLE = 1000
 _SEED = 0
 _WORKERS = 10
@@ -123,8 +131,16 @@ def main() -> None:
     with open(_MODEL_DIR / "_probe.pkl", "rb") as f:
         prob_probe = pickle.load(f)
 
-    print("fitting independent (groups=[]) concept probe for the logit variant...")
-    logit_probe = fit_concept_probe(Z_tr, C_gt_tr, groups=[])
+    independent_probe_path = _MODEL_DIR / "_probe_independent.pkl"
+    if independent_probe_path.exists():
+        print(f"loading cached independent (groups=[]) probe from {independent_probe_path}")
+        with open(independent_probe_path, "rb") as f:
+            logit_probe = pickle.load(f)
+    else:
+        print("fitting independent (groups=[]) concept probe for the logit variant...")
+        logit_probe = fit_concept_probe(Z_tr, C_gt_tr, groups=[])
+        with open(independent_probe_path, "wb") as f:
+            pickle.dump(logit_probe, f)
 
     reprs = {
         "prob": (
@@ -144,12 +160,13 @@ def main() -> None:
     idx = rng.choice(len(y_te), size=min(_N_SAMPLE, len(y_te)), replace=False)
 
     for repr_name, (C_tr, C_te, cert_groups, box) in reprs.items():
+        glasso_lam = _GLASSO_LAM_PROB if repr_name == "prob" else _GLASSO_LAM_LOGIT
         for sparsity, lam, fit_fn in [
             ("dense", 1.0, lambda C, y, lam: fit_inference_layer(C, y, sparse=False, lam=lam)),
-            ("glasso", _GLASSO_LAM, lambda C, y, lam: fit_group_lasso_layer(C, y, lam, max_iter=3000)),
+            ("glasso", glasso_lam, lambda C, y, lam: fit_group_lasso_layer(C, y, lam, max_iter=5000)),
         ]:
             cached_path = _MODEL_DIR / (
-                "dense.pkl" if sparsity == "dense" else f"grouplasso_lam{_GLASSO_LAM}.pkl"
+                "dense.pkl" if sparsity == "dense" else f"grouplasso_lam{_GLASSO_LAM_PROB}.pkl"
             )
             if repr_name == "prob" and cached_path.exists():
                 print(f"[{repr_name}/{sparsity}] loading cached {cached_path}")
