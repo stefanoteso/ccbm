@@ -112,6 +112,7 @@ def grow_shrink_best_seed(
     c: np.ndarray,
     groups: list[np.ndarray] | None = None,
     seed_names: tuple[str, ...] = ("index", "weight", "activation", "product"),
+    box: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> tuple[int, str]:
     """Runs grow_shrink once per seed order in `seed_names` (subset of
     index/weight/activation/product) and returns (smallest size, name of the
@@ -127,7 +128,16 @@ def grow_shrink_best_seed(
     is the most expensive seed to run -- its grow phase has no guidance, so
     it can take many more oracle() calls to reach a first valid weak-CAXp
     than a model-informed seed -- drop it from seed_names for a faster,
-    still-informative approximation when compute is tight."""
+    still-informative approximation when compute is tight.
+
+    `box`: optional (l, u) override, with exactly the same meaning and
+    default as minimal_k_star's -- the two MUST be given the same box to be
+    comparable, since they are reported side by side (k* vs grow-shrink) for
+    the same instance. Pass (-inf, +inf) here too for the "concepts as
+    logits" ablation; leaving it at the [0, 1] default while feeding
+    unbounded raw activations would silently certify against the wrong
+    admissible range and report bounded-box sizes as if they were unbounded
+    ones."""
     k_dim = c.shape[0]
     # [0, 1] per concept, not +-inf: every concept -- grouped (softmax) or
     # ungrouped (sigmoid) -- is a probability by construction (ccbm.model.
@@ -138,7 +148,10 @@ def grow_shrink_best_seed(
     # concepts are unaffected either way (that clamp already forces [0, 1]);
     # this only changes ungrouped concepts, which previously got a literal
     # +-inf box despite being sigmoid-bounded.
-    l_box, u_box = np.full(k_dim, 0.0), np.full(k_dim, 1.0)
+    if box is None:
+        l_box, u_box = np.full(k_dim, 0.0), np.full(k_dim, 1.0)
+    else:
+        l_box, u_box = box
     all_seeds = {
         "index": list(range(k_dim)),
         "weight": list(np.argsort(-np.abs(W[y]))),
