@@ -14,6 +14,16 @@ per-class L1 and group-lasso variants apply. CelebA predicts "Male"
 anything in this codebase predicts from it) from the other 39 independent
 (ungrouped) attributes: no groups, so no group-lasso sweep.
 
+Note that ccbm.group_lasso's "group" is a concept's weight column *across
+all classes*, not the one-hot attribute grouping above -- it never reads
+attribute_groups at all (see its module docstring). So --vlm-vocab's
+concept banks (score_concepts.py's zero-shot CLIP scores: ungrouped by
+construction, like CelebA) are NOT skipped the way CelebA is: unlike
+CelebA's binary (2-class) target, CUB is 200-way multiclass, so group-lasso
+there is a genuinely non-degenerate lever (zeroing a concept for all 200
+classes at once) even though the vocabulary itself has no one-hot
+structure -- see _pick_lam's need_glasso below.
+
 Unless --lasso-lam/--group-lasso-lam is given explicitly, the lambda grid for
 each is auto-picked (_pick_lam) via an inline F1-degradation anchor search
 (pick_sparsity_anchors below), run against the current training data -- so
@@ -273,8 +283,17 @@ def _pick_lam(
     CURRENT training setup -- so the grid can't silently go stale relative
     to upstream training-detail changes (features, probe, dataset
     revisions). Only scans whichever of --lasso-lam/--group-lasso-lam wasn't
-    given explicitly (an explicit value is always respected as-is);
-    group-lasso is never auto-scanned on a dataset with no attribute groups.
+    given explicitly (an explicit value is always respected as-is).
+
+    group-lasso is skipped only for datasets with no attribute groups AND a
+    binary (2-class) target -- currently just CelebA, where group-lasso's
+    per-concept "group across all classes" collapses to a single class-vs-
+    class weight pair and is redundant with plain Lasso. It is NOT skipped
+    for --vlm-vocab (weak-vlm) runs despite their vocabulary being ungrouped
+    too: ccbm.group_lasso never reads attribute_groups (see its module
+    docstring -- the group is always "one concept's weight column across
+    ALL classes"), and CUB (the only --vlm-vocab dataset so far) is 200-way
+    multiclass, so the penalty is fully non-degenerate there.
 
     First locates each axis's collapse bracket (_find_collapse_bracket,
     sequential but cheap), THEN dispatches the fine 20-point grid inside
@@ -283,7 +302,7 @@ def _pick_lam(
     sequential scan of the fine grid would leave the rest of a many-core
     machine idle."""
     need_lasso = args.lasso_lam is None
-    need_glasso = args.group_lasso_lam is None and bool(groups)
+    need_glasso = args.group_lasso_lam is None and (bool(groups) or args.vlm_vocab is not None)
     lasso_lam = args.lasso_lam
     glasso_lam = args.group_lasso_lam if args.group_lasso_lam is not None else []
     if not (need_lasso or need_glasso):
@@ -604,8 +623,8 @@ def main() -> None:
         nargs="+",
         default=None,
         help="lambda per GLOBAL (across-class) group-lasso variant (ccbm.group_lasso FISTA) -- "
-        "larger = sparser. If omitted, auto-picked the same way as --lasso-lam (empty on "
-        "datasets with no attribute groups).",
+        "larger = sparser. If omitted, auto-picked the same way as --lasso-lam (empty only for "
+        "CelebA, whose binary target makes group-lasso redundant with Lasso; see _pick_lam).",
     )
     parser.add_argument(
         "--max-iter",

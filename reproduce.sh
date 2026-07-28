@@ -303,10 +303,21 @@ train_backbone derm7pt
 train_backbone wbcatt
 
 # --- Phase 3.5: weak-supervision (zero-shot CLIP) inference layers (Table 4, Q3) --
+# train.py auto-picks dense + Lasso + group-lasso lambda grids (see its
+# _pick_lam's need_glasso): group-lasso is fit here too, even though this
+# vocabulary has no one-hot attribute groups, because ccbm.group_lasso's
+# grouping is always "one concept's weight column across all classes" --
+# well-defined and non-degenerate for CUB's 200-way multiclass target
+# regardless of the vocabulary's (lack of) semantic structure.
 echo "### Phase 3.5: weak-supervision inference layers (Q3; skipped if scores aren't present) ###"
 train_weak_vlm() {
     local dataset="$1" vocab="$2"
     local dir="models/${dataset}_weak_vlm_${vocab}"
+    # NOTE: this only checks dense/_probe (matching train_backbone's coarse
+    # idempotency, not per-config), so a dir populated by an OLDER run that
+    # predates the group-lasso config above will be skipped here without
+    # picking up grouplasso_lam*.pkl -- delete the dir or use REFIT=--refit
+    # to backfill it.
     if [ -z "$REFIT" ] && [ -f "$dir/dense.pkl" ] && [ -f "$dir/_probe.pkl" ]; then
         echo "  $dir/{dense,_probe}.pkl already present, skipping --vlm-vocab $vocab $dataset"
         return
