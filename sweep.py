@@ -359,6 +359,7 @@ def _weak_vlm_all(workers: int) -> dict[str, list[dict]]:
     specs = [
         ("cub", "lfcbm_cub_filtered", "CUB (LF-CBM vocab)"),
         ("cub", "vlgcbm_cub_filtered", "CUB (VLG-CBM vocab)"),
+        ("cub", "labo_cub_filtered", "CUB (LaBo vocab)"),
     ]
     return {
         f"{dataset}_{vocab}": _sweep_or_skip(

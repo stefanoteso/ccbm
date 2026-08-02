@@ -174,6 +174,42 @@ download_vocab lfcbm_cub_filtered.txt \
 download_vocab vlgcbm_cub_filtered.txt \
     "https://raw.githubusercontent.com/Trustworthy-ML-Lab/VLG-CBM/main/concept_files/cub_filtered.txt"
 
+# LaBo (Yang et al. 2023): a THIRD Q3 vocabulary, using a fundamentally
+# different sparsification mechanism than LF-CBM/VLG-CBM -- submodular
+# selection of 50 concepts per class from an LLM-generated candidate pool
+# (yang2023language in Related Work), not a weight-space penalty. Released as
+# "selected_concepts/CUB.json": a {class_name: [50 phrases]} dict (200
+# classes x 50 = 10000 phrases, all distinct), not the flat one-phrase-per-
+# line format score_concepts.py expects -- flatten it once here (order-
+# preserving dedup, though these particular 10000 already are all unique) so
+# every downstream step (score_concepts.py, train.py --vlm-vocab, sweep.py)
+# treats it exactly like the other two vocabs, no code changes needed there.
+if [ -f datasets/concept_vocabularies/labo_cub_filtered.txt ]; then
+    echo "  datasets/concept_vocabularies/labo_cub_filtered.txt already present, skipping"
+else
+    echo "  downloading + flattening LaBo's CUB concept vocabulary..."
+    if curl -sL --fail "https://raw.githubusercontent.com/YueYANG1996/LaBo/main/selected_concepts/CUB.json" \
+        -o datasets/concept_vocabularies/labo_cub.json; then
+        uv run python - <<'PY'
+import json
+from pathlib import Path
+
+d = json.loads(Path("datasets/concept_vocabularies/labo_cub.json").read_text())
+seen, phrases = set(), []
+for cls in d:
+    for phrase in d[cls]:
+        if phrase not in seen:
+            seen.add(phrase)
+            phrases.append(phrase)
+out = Path("datasets/concept_vocabularies/labo_cub_filtered.txt")
+out.write_text("\n".join(phrases) + "\n")
+print(f"  wrote {out} ({len(phrases)} unique phrases from {len(d)} classes)")
+PY
+    else
+        echo "  WARNING: LaBo vocabulary download failed, skipping"
+    fi
+fi
+
 echo
 fi  # SKIP_DOWNLOAD
 
@@ -253,6 +289,7 @@ score_concepts() {
 }
 score_concepts lfcbm_cub_filtered.txt
 score_concepts vlgcbm_cub_filtered.txt
+score_concepts labo_cub_filtered.txt
 
 # --- Phase 2: no-backbone inference layers (Table 2 Support/Footprint + models)
 echo "### Phase 2: no-backbone inference layers (skipped per-dataset if its data isn't present) ###"
@@ -330,6 +367,7 @@ train_weak_vlm() {
 }
 train_weak_vlm cub lfcbm_cub_filtered
 train_weak_vlm cub vlgcbm_cub_filtered
+train_weak_vlm cub labo_cub_filtered
 
 # --- Phase 4: k*/grow-shrink sweeps (Table 2 + Table 3 + Table 4 k* columns) -
 # sweep.py skips any dataset whose models/features aren't present, per-dataset;
