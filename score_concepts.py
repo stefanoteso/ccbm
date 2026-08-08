@@ -46,19 +46,31 @@ def load_vocab(path: Path) -> list[str]:
     return [line.strip() for line in path.read_text().splitlines() if line.strip()]
 
 
-def encode_text(model: str, concepts: list[str], device: str) -> np.ndarray:
+def encode_text(model: str, concepts: list[str], device: str, batch_size: int = 256) -> np.ndarray:
     """CLIP text embeddings for a list of concept phrases, L2-normalized --
     matching embed.py's image-side normalization, so a plain dot product with
-    image features is cosine similarity."""
+    image features is cosine similarity.
+
+    Encoded in chunks of `batch_size`, not all at once: a single forward pass
+    over LaBo's 10000-phrase vocabulary (vs. LF-CBM/VLG-CBM's few hundred)
+    holds every layer's activations for the whole batch simultaneously,
+    which is enough to exhaust RAM on a modest machine. Chunking bounds peak
+    memory to one batch's worth regardless of vocabulary size, at the cost of
+    `len(concepts) / batch_size` sequential forward passes instead of one --
+    cheap relative to a single large batch's memory footprint."""
     model_name, pretrained = _OPEN_CLIP_MODELS[model]
     net, _, _ = open_clip.create_model_and_transforms(model_name, pretrained=pretrained)
     tokenizer = open_clip.get_tokenizer(model_name)
     net = net.to(device).eval()
+    chunks = []
     with torch.no_grad():
-        tokens = tokenizer(concepts).to(device)
-        z = net.encode_text(tokens)
-    z = z / z.norm(dim=-1, keepdim=True)
-    return z.cpu().numpy().astype(np.float32)
+        for start in range(0, len(concepts), batch_size):
+            batch = concepts[start : start + batch_size]
+            tokens = tokenizer(batch).to(device)
+            z = net.encode_text(tokens)
+            z = z / z.norm(dim=-1, keepdim=True)
+            chunks.append(z.cpu().numpy().astype(np.float32))
+    return np.concatenate(chunks, axis=0)
 
 
 def main() -> None:
