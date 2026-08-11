@@ -265,10 +265,15 @@ extract_features wbcatt WBCAtt PBC_dataset_normal_DIB "$CLIP_MODEL" "$CLIP_MODEL
 
 # --- Phase 1.5: zero-shot concept scores (Q3: large vocabulary, weak supervision) --
 # See score_concepts.py and MESSAGE.md's Q3. clip-cutoff=0.25 matches LF-CBM's own
-# released default for dropping low-similarity concepts.
+# released default for dropping low-similarity concepts -- applied to LF-CBM/VLG-CBM,
+# whose released vocabularies are raw, unfiltered GPT candidate pools that need it.
+# NOT applied to LaBo: their paper has no analogous post-hoc similarity-threshold step
+# -- selected_concepts/CUB.json is already fully filtered by their own submodular
+# selection (50 concepts/class), so an extra clip-cutoff on top doesn't match their
+# methodology (and was mistakenly applied in an earlier, abandoned local run).
 echo "### Phase 1.5: zero-shot concept scores (skipped if CUB features/vocab aren't present) ###"
 score_concepts() {
-    local vocab="$1"
+    local vocab="$1" clip_cutoff="${2:-}"
     local vocab_path="datasets/concept_vocabularies/$vocab"
     local out="features/cub_${CLIP_MODEL_SLUG}_${vocab%.txt}_scores.npz"
     if [ -f "$out" ]; then
@@ -283,12 +288,14 @@ score_concepts() {
         echo "  (skipping $vocab scoring -- CUB CLIP features not present)"
         return
     fi
+    local cutoff_args=()
+    [ -n "$clip_cutoff" ] && cutoff_args=(--clip-cutoff "$clip_cutoff")
     $TASKSET uv run --extra features --extra "$ACCEL" python score_concepts.py \
         --dataset cub --vocab "$vocab_path" --model "$CLIP_MODEL" --device "$DEVICE" \
-        --clip-cutoff 0.25
+        "${cutoff_args[@]}"
 }
-score_concepts lfcbm_cub_filtered.txt
-score_concepts vlgcbm_cub_filtered.txt
+score_concepts lfcbm_cub_filtered.txt 0.25
+score_concepts vlgcbm_cub_filtered.txt 0.25
 score_concepts labo_cub_filtered.txt
 
 # --- Phase 2: no-backbone inference layers (Table 2 Support/Footprint + models)
