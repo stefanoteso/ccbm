@@ -45,11 +45,12 @@ at max_iter=5000 (their probes are cheap enough -- under 2 minutes total
 for all 4 -- that there was no need for CUB's cheap-then-refit two-stage
 approach, which for CUB itself meant the footprint could still drift on
 the final higher-max_iter refit; going straight to max_iter=5000 here
-avoids that drift). CelebA's "logit" lasso reuses the exact same numeric
-lambda as "prob" despite an ~11x scale mismatch (raw_activations std
-~3.65 vs. logits std ~0.32) -- a known, uncorrected calibration gap, kept
-as-is rather than silently
-"fixed" by picking a number without re-deriving it via scan+bisect.
+avoids that drift). CelebA's "logit" lasso used to reuse the exact same
+numeric lambda as "prob" despite an ~11x scale mismatch (raw_activations
+std ~3.65 vs. logits std ~0.32); now calibrated the same way, targeting
+the prob-side footprint (9/39) -- CelebA's much larger training set makes
+each fit far slower than Derm7pt/WBCAtt's despite the low dimensionality
+(the full scan+bisect took ~27 minutes for this one lambda).
 
 Each (dataset, repr, sparsity) config is skipped if its output PDF already
 exists, so an interrupted run resumes for free -- pass --refit to force
@@ -146,8 +147,8 @@ _DATASETS = {
         has_real_groups=False,
         sparsity_configs=[
             _DENSE,
-            # same numeric lambda for both reprs -- known scale-mismatch gap, see module docstring
-            _lasso(0.002940406693291855, 0.002940406693291855),
+            # logit lambda: scan+bisect at max_iter=5000, targeting the prob-side footprint (9/39)
+            _lasso(0.002940406693291855, 0.005303300858899107),
         ],
     ),
     "cub": DatasetConfig(
