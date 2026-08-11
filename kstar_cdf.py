@@ -39,12 +39,16 @@ probabilities, so the same absolute lambda that sparsifies "prob" leaves
 "logit" completely dense or vice versa. CUB's _LASSO_LAM_LOGIT/
 _GLASSO_LAM_LOGIT were found by an exponential scan + bisection (max_iter=
 200 per probe) targeting a footprint in the same ballpark as the matching
-"prob" config, then refit once at higher max_iter -- this same procedure
-still needs to be run for Derm7pt/WBCAtt's "logit" lasso/glasso lambdas
-(left as None below; those configs are skipped, not guessed at). CelebA's
-"logit" lasso reuses the exact same numeric lambda as "prob" despite an
-~11x scale mismatch (raw_activations std ~3.65 vs. logits std ~0.32) --
-a known, uncorrected calibration gap, kept as-is rather than silently
+"prob" config, then refit once at higher max_iter. Derm7pt/WBCAtt's logit
+lasso/glasso lambdas were found the same way but scanned+bisected directly
+at max_iter=5000 (their probes are cheap enough -- under 2 minutes total
+for all 4 -- that there was no need for CUB's cheap-then-refit two-stage
+approach, which for CUB itself meant the footprint could still drift on
+the final higher-max_iter refit; going straight to max_iter=5000 here
+avoids that drift). CelebA's "logit" lasso reuses the exact same numeric
+lambda as "prob" despite an ~11x scale mismatch (raw_activations std
+~3.65 vs. logits std ~0.32) -- a known, uncorrected calibration gap, kept
+as-is rather than silently
 "fixed" by picking a number without re-deriving it via scan+bisect.
 
 Each (dataset, repr, sparsity) config is skipped if its output PDF already
@@ -164,8 +168,9 @@ _DATASETS = {
         has_real_groups=True,
         sparsity_configs=[
             _DENSE,
-            _lasso(0.0029051787539991444, None),  # logit lambda: needs scan+bisect
-            _glasso(0.005061147485100567, None),  # logit lambda: needs scan+bisect
+            # logit lambdas: scan+bisect at max_iter=5000, targeting the prob-side footprint (8/28, 6/28)
+            _lasso(0.0029051787539991444, 0.02),
+            _glasso(0.005061147485100567, 0.02),
         ],
     ),
     "wbcatt": DatasetConfig(
@@ -175,8 +180,9 @@ _DATASETS = {
         has_real_groups=True,
         sparsity_configs=[
             _DENSE,
-            _lasso(0.004455566907866325, None),  # logit lambda: needs scan+bisect
-            _glasso(0.0065609999999999965, None),  # logit lambda: needs scan+bisect
+            # logit lambdas: scan+bisect at max_iter=5000, targeting the prob-side footprint (13/31, 12/31)
+            _lasso(0.004455566907866325, 0.02),
+            _glasso(0.0065609999999999965, 0.008408964152537146),
         ],
     ),
 }
