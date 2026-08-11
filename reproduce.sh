@@ -397,6 +397,32 @@ run_sweep "--weak-vlm" "results/kstar_sweep_weak_vlm.csv"  # -> Table 4 (Q3)
 echo "### Phase 5: plots -> paper/figures/kstar_*.pdf ###"
 uv run python plot_kstar_sparsity.py
 
+# --- Phase 5.5: k*-CDF ablation plots (Prop 2's structure claim on the real backbone) --
+# One-off ablation (not one of the paper's main tables, but referenced by
+# fig:kstar-cdf): per-instance k*/grow-shrink CDFs comparing concepts-as-
+# probabilities vs. concepts-as-logits, at each cached sparsity level -- see
+# kstar_cdf.py's module docstring. Skipped per-dataset if that dataset's
+# real-backbone probe isn't present; Derm7pt/WBCAtt's "logit" lasso/glasso
+# lambdas aren't calibrated yet, so kstar_cdf.py skips those specific rows
+# on its own (dense + prob-side lasso/glasso still get plotted).
+echo "### Phase 5.5: k*-CDF ablation plots -> plots/kstar_cdf_*.pdf ###"
+run_kstar_cdf() {
+    local dataset="$1"
+    if [ -z "$REFIT" ] && [ -f "plots/kstar_cdf_${dataset}_prob_dense.pdf" ]; then
+        echo "  plots/kstar_cdf_${dataset}_prob_dense.pdf already present, skipping $dataset"
+        return
+    fi
+    if [ ! -f "models/${dataset}_backbone/_probe.pkl" ]; then
+        echo "  (skipping $dataset -- models/${dataset}_backbone/_probe.pkl not present)"
+        return
+    fi
+    $TASKSET uv run python kstar_cdf.py "$dataset"
+}
+run_kstar_cdf celeba
+run_kstar_cdf cub
+run_kstar_cdf derm7pt
+run_kstar_cdf wbcatt
+
 echo "### DONE. Tables:"
 echo "  Table 1 -> printed above (Phase 0)"
 echo "  Table 2 -> results/kstar_sweep.csv + results/<dataset>_no_backbone.csv"
