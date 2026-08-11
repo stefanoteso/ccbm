@@ -47,8 +47,12 @@ still needs to be run for Derm7pt/WBCAtt's "logit" lasso/glasso lambdas
 a known, uncorrected calibration gap, kept as-is rather than silently
 "fixed" by picking a number without re-deriving it via scan+bisect.
 
+Each (dataset, repr, sparsity) config is skipped if its output PDF already
+exists, so an interrupted run resumes for free -- pass --refit to force
+recomputation instead (e.g. after changing _N_SAMPLE or a lambda).
+
 Usage:
-    uv run python kstar_cdf.py [dataset ...]   # default: all with known lambdas
+    uv run python kstar_cdf.py [dataset ...] [--refit]  # default: all datasets, no refit
 """
 
 from __future__ import annotations
@@ -232,7 +236,7 @@ def _plot_cdf(kstars: dict[str, np.ndarray], k_total: int, title: str, out_path:
     print(f"  wrote {out_path}")
 
 
-def run_dataset(ds: DatasetConfig) -> None:
+def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
     feat = load_features(feature_path(ds.key))
     is_train = feat["split"] == 0
     Z_tr = feat["features"][is_train]
@@ -290,6 +294,12 @@ def run_dataset(ds: DatasetConfig) -> None:
                       f"(needs scan+bisect); skipping. prob-side rows are unaffected.")
                 continue
 
+            out_path = _OUT_DIR / f"kstar_cdf_{ds.key}_{repr_name}_{cfg.name}.pdf"
+            if out_path.exists() and not refit:
+                print(f"[{ds.key}/{repr_name}/{cfg.name}] {out_path} already present, skipping "
+                      f"(pass --refit to recompute)")
+                continue
+
             cached_path = ds.model_dir / cfg.cached_name
             if repr_name == "prob" and cached_path.exists():
                 print(f"[{ds.key}/{repr_name}/{cfg.name}] loading cached {cached_path}")
@@ -305,17 +315,18 @@ def run_dataset(ds: DatasetConfig) -> None:
             kstars = _per_instance_kstar(W, b, C_te[idx], y_hat[idx], cert_groups, box)
 
             title = f"{ds.display}, {repr_titles[repr_name]} ({cfg.name})"
-            out_path = _OUT_DIR / f"kstar_cdf_{ds.key}_{repr_name}_{cfg.name}.pdf"
             _plot_cdf(kstars, k_total=C_te.shape[1], title=title, out_path=out_path)
 
 
 def main() -> None:
-    requested = sys.argv[1:] or list(_DATASETS)
+    args = sys.argv[1:]
+    refit = "--refit" in args
+    requested = [a for a in args if a != "--refit"] or list(_DATASETS)
     for key in requested:
         if key not in _DATASETS:
             raise SystemExit(f"unknown dataset {key!r}; choices: {list(_DATASETS)}")
         print(f"=== {key} ===")
-        run_dataset(_DATASETS[key])
+        run_dataset(_DATASETS[key], refit=refit)
 
 
 if __name__ == "__main__":
