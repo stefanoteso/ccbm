@@ -423,6 +423,28 @@ run_kstar_cdf cub
 run_kstar_cdf derm7pt
 run_kstar_cdf wbcatt
 
+# --- Phase 5.6: prob-vs-logit concept/label accuracy + train NLL (appendix) --
+# Does modeling concepts as bounded probabilities (grouped-softmax, or
+# independent-sigmoid where a dataset has no real groups) cost accuracy or
+# data fit relative to unbounded logits, under sequential training? See
+# prob_vs_logit.py's module docstring. Reuses kstar_cdf.py's calibrated
+# lambdas directly (imported, not duplicated); skipped per-dataset if that
+# dataset's real-backbone probe isn't present. The script's own CSV already
+# tracks which datasets are done, so a bare re-run is a no-op without REFIT.
+echo "### Phase 5.6: prob-vs-logit accuracy/NLL -> results/prob_vs_logit.csv ###"
+run_prob_vs_logit() {
+    local dataset="$1"
+    if [ ! -f "models/${dataset}_backbone/_probe.pkl" ]; then
+        echo "  (skipping $dataset -- models/${dataset}_backbone/_probe.pkl not present)"
+        return
+    fi
+    WORKERS="$WORKERS" $TASKSET uv run python prob_vs_logit.py "$dataset" $REFIT
+}
+run_prob_vs_logit celeba
+run_prob_vs_logit cub
+run_prob_vs_logit derm7pt
+run_prob_vs_logit wbcatt
+
 echo "### DONE. Tables:"
 echo "  Table 1 -> printed above (Phase 0)"
 echo "  Table 2 -> results/kstar_sweep.csv + results/<dataset>_no_backbone.csv"
