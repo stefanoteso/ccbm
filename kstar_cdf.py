@@ -58,6 +58,7 @@ recomputation instead (e.g. after changing _N_SAMPLE or a lambda).
 
 Usage:
     uv run python kstar_cdf.py [dataset ...] [--refit]  # default: all datasets, no refit
+    WORKERS=64 uv run python kstar_cdf.py cub            # use 64 cores instead of the default 10
 """
 
 from __future__ import annotations
@@ -88,7 +89,7 @@ from ccbm.model import fit_concept_probe, fit_inference_layer
 _OUT_DIR = Path("plots")
 _N_SAMPLE = 1000
 _SEED = 0
-_WORKERS = 10
+_WORKERS = int(os.environ.get("WORKERS", "10"))
 
 _SERIES = [
     ("activation", "TopK-Act ($k^\\star$)", "o", "#1b9e77"),

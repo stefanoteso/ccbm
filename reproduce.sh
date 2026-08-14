@@ -416,7 +416,7 @@ run_kstar_cdf() {
         echo "  (skipping $dataset -- models/${dataset}_backbone/_probe.pkl not present)"
         return
     fi
-    $TASKSET uv run python kstar_cdf.py "$dataset"
+    WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf.py "$dataset"
 }
 run_kstar_cdf celeba
 run_kstar_cdf cub
