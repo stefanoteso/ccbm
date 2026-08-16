@@ -1,32 +1,40 @@
 """Does modeling concepts as bounded (grouped-softmax or independent-sigmoid)
-probabilities cost label/concept accuracy or training data-fit, relative to
-unbounded independent logits, under sequential training? Appendix support
-for the claim in kstar_cdf.py's "prob" solution to Prop 2's exact-zero trap
-(concepts-as-probabilities bounds the adversary's C*, at a potential accuracy
-cost we need to rule out).
+probabilities cost concept/label F1, relative to unbounded independent
+logits, under sequential training? Appendix support for the claim in
+kstar_cdf.py's "prob" solution to Prop 2's exact-zero trap (concepts-as-
+probabilities bounds the adversary's C*, at a potential accuracy cost we
+need to rule out).
 
-Two independent questions, reported separately:
+Dense inference layer ONLY (lam=1.0, ccbm.model.fit_inference_layer's
+default, matching kstar_cdf.py's/train.py's own dense config): the sparse
+(lasso/group-lasso) configs' lambdas are calibrated purely to match footprint
+between prob and logit (see kstar_cdf.py's docstring), not for accuracy, and
+CUB's specifically failed to converge within max_iter=5000 -- not a fair or
+reliable accuracy comparison, so out of scope here.
 
-  * Concept accuracy: grouped (softmax-fit, respects the dataset's real
-    one-hot attribute categories) vs. independent (sigmoid-fit per concept,
-    groups=[]) probes, evaluated categorically -- one score per concept
-    VARIABLE (argmax within each real attribute group; plain 0.5-threshold
-    for standalone attributes), not per raw activation column. Depends only
-    on the concept probe, not on the inference layer's sparsity -- reported
-    once per (dataset, repr). For CelebA, which has no real attribute groups
-    at all, "prob" and "logit" reduce to the identical independent-sigmoid
+Two metrics, both MICRO-averaged (pooled TP/FP/FN, not averaged per-concept-
+variable or per-class):
+
+  * Concept F1: pooled across every one-hot column -- both the individual
+    columns of a real attribute group (e.g. all of CUB's "has_bill_shape::*")
+    and standalone/ungrouped binary attributes -- via ConceptProbe-style hard
+    labels (argmax within each real group; 0.5-threshold for standalone
+    attributes) against the ground-truth multi-hot concept matrix. Depends
+    only on the concept probe, not on the inference layer -- one score per
+    (dataset, repr). For CelebA, which has no real attribute groups at all,
+    "prob" and "logit" reduce to the identical independent-sigmoid
     evaluation by construction (sigmoid is monotone, threshold 0.5 <=>
     logit 0) -- not evidence either way, just reported for completeness.
 
-  * Label accuracy/F1 and train NLL (the "data fit" question): computed from
-    the SAME (dataset, repr, sparsity) inference-layer configs as
-    kstar_cdf.py -- imported from there directly (not duplicated) so the
-    calibrated lambdas can't drift between the two scripts. Reuses cached
-    models/*_backbone/*.pkl for "prob"; fits "logit" fresh (not cached,
-    matching kstar_cdf.py's own behavior).
+  * Label F1: pooled across all m classes on the dense inference layer's test
+    predictions. For single-label multiclass, micro-F1 = micro-precision =
+    micro-recall = accuracy; still routed through sklearn's average="micro"
+    for the fewer-than-observed-classes edge case rather than assuming the
+    identity holds exactly.
 
-Output: results/prob_vs_logit.csv, one row per (dataset, repr, sparsity).
-Skips a dataset already fully written unless --refit is passed.
+Output: results/prob_vs_logit.csv (one row per (dataset, repr)) and
+results/prob_vs_logit.tex (the same data as a booktabs table). Skips a
+dataset already fully written unless --refit is passed.
 
 Usage:
     uv run python prob_vs_logit.py [dataset ...] [--refit]
@@ -46,18 +54,17 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUME
     os.environ.setdefault(_var, _WORKERS)
 
 import numpy as np
+from sklearn.metrics import f1_score
 
 from ccbm.data import DATASETS
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
-from ccbm.model import fit_concept_probe, label_f1
-from kstar_cdf import _DATASETS
+from ccbm.model import fit_concept_probe
+from kstar_cdf import _DATASETS, _DENSE
 
-_OUT_PATH = Path("results/prob_vs_logit.csv")
-_CSV_FIELDS = [
-    "dataset", "repr", "sparsity", "lam",
-    "concept_acc", "train_nll", "label_acc", "label_f1",
-]
+_CSV_PATH = Path("results/prob_vs_logit.csv")
+_TEX_PATH = Path("results/prob_vs_logit.tex")
+_CSV_FIELDS = ["dataset", "repr", "concept_f1", "label_f1"]
 
 
 def _hard_by_groups(probs: np.ndarray, groups: list[np.ndarray], ungrouped_idx: np.ndarray) -> np.ndarray:
@@ -73,30 +80,6 @@ def _hard_by_groups(probs: np.ndarray, groups: list[np.ndarray], ungrouped_idx: 
         winner = g[np.argmax(probs[:, g], axis=1)]
         hard[np.arange(probs.shape[0]), winner] = 1.0
     return hard
-
-
-def _concept_accuracy(
-    C_true: np.ndarray, hard: np.ndarray, groups: list[np.ndarray], ungrouped_idx: np.ndarray
-) -> float:
-    """Macro-average accuracy over concept VARIABLES: one score per one-hot
-    group (categorical argmax-agreement) plus one score per standalone
-    attribute (binary agreement) -- mirrors ccbm.model.concept_f1_categorical's
-    per-variable convention but for plain accuracy instead of F1."""
-    scores = []
-    for g in groups:
-        true_local = np.argmax(C_true[:, g], axis=1)
-        pred_local = np.argmax(hard[:, g], axis=1)
-        scores.append(float(np.mean(true_local == pred_local)))
-    for i in ungrouped_idx:
-        scores.append(float(np.mean(C_true[:, i] == hard[:, i])))
-    return float(np.mean(scores)) if scores else float("nan")
-
-
-def _mean_nll(C: np.ndarray, y: np.ndarray, W: np.ndarray, b: np.ndarray) -> float:
-    Z = C @ W.T + b
-    Z = Z - Z.max(axis=1, keepdims=True)
-    log_probs = Z - np.log(np.exp(Z).sum(axis=1, keepdims=True))
-    return float(-np.mean(log_probs[np.arange(len(y)), y]))
 
 
 def run_dataset(ds, refit: bool = False) -> list[dict]:
@@ -131,60 +114,83 @@ def run_dataset(ds, refit: bool = False) -> list[dict]:
                 pickle.dump(logit_probe, f)
 
         reprs = {
-            "prob": (prob_probe.logits(Z_tr), prob_probe.logits(Z_te), real_groups, ungrouped_idx),
-            "logit": (logit_probe.raw_activations(Z_tr), logit_probe.raw_activations(Z_te), real_groups, ungrouped_idx),
+            "prob": (prob_probe.logits(Z_tr), prob_probe.logits(Z_te)),
+            "logit": (logit_probe.raw_activations(Z_tr), logit_probe.raw_activations(Z_te)),
         }
-        # concept accuracy is evaluated on PROBABILITIES (bounded [0,1]), not
-        # the unbounded raw_activations used for the inference-layer fit --
-        # the independent probe's .logits() is elementwise sigmoid regardless
-        # of grouping, so this is directly comparable to prob_probe.logits().
+        # concept F1 is evaluated on PROBABILITIES (bounded [0,1]), not the
+        # unbounded raw_activations used for the inference-layer fit -- the
+        # independent probe's .logits() is elementwise sigmoid regardless of
+        # grouping, so this is directly comparable to prob_probe.logits().
         concept_probs = {"prob": prob_probe.logits(Z_te), "logit": logit_probe.logits(Z_te)}
     else:
         # CelebA: no real attribute groups at all -- both reprs are the same
         # independent-sigmoid probe, "logit" being its raw (unbounded) scores.
         real_groups, ungrouped_idx = [], np.arange(C_gt_tr.shape[1])
         reprs = {
-            "prob": (prob_probe.logits(Z_tr), prob_probe.logits(Z_te), [], ungrouped_idx),
-            "logit": (prob_probe.raw_activations(Z_tr), prob_probe.raw_activations(Z_te), [], ungrouped_idx),
+            "prob": (prob_probe.logits(Z_tr), prob_probe.logits(Z_te)),
+            "logit": (prob_probe.raw_activations(Z_tr), prob_probe.raw_activations(Z_te)),
         }
         concept_probs = {"prob": prob_probe.logits(Z_te), "logit": prob_probe.logits(Z_te)}
 
-    concept_acc = {
-        repr_name: _concept_accuracy(
-            C_gt_te, _hard_by_groups(probs, real_groups, ungrouped_idx), real_groups, ungrouped_idx
-        )
+    concept_f1 = {
+        repr_name: float(f1_score(
+            C_gt_te, _hard_by_groups(probs, real_groups, ungrouped_idx),
+            average="micro", zero_division=0,
+        ))
         for repr_name, probs in concept_probs.items()
     }
 
     rows = []
-    for repr_name, (C_tr, C_te, _, _) in reprs.items():
-        for cfg in ds.sparsity_configs:
-            lam = cfg.lam_prob if repr_name == "prob" else cfg.lam_logit
-            cached_path = ds.model_dir / cfg.cached_name
-            if repr_name == "prob" and cached_path.exists():
-                with open(cached_path, "rb") as f:
-                    model = pickle.load(f)
-                W, b = model.W, model.b
-            else:
-                print(f"[{ds.key}/{repr_name}/{cfg.name}] fitting (lam={lam})...")
-                W, b = cfg.fit_fn(C_tr, y_tr, lam)
+    for repr_name, (C_tr, C_te) in reprs.items():
+        lam = _DENSE.lam_prob if repr_name == "prob" else _DENSE.lam_logit
+        cached_path = ds.model_dir / _DENSE.cached_name
+        if repr_name == "prob" and cached_path.exists():
+            with open(cached_path, "rb") as f:
+                model = pickle.load(f)
+            W, b = model.W, model.b
+        else:
+            print(f"[{ds.key}/{repr_name}/dense] fitting (lam={lam})...")
+            W, b = _DENSE.fit_fn(C_tr, y_tr, lam)
 
-            y_hat_te = np.argmax(C_te @ W.T + b, axis=1)
-            rows.append({
-                "dataset": ds.key,
-                "repr": repr_name,
-                "sparsity": cfg.name,
-                "lam": lam,
-                "concept_acc": concept_acc[repr_name],
-                "train_nll": _mean_nll(C_tr, y_tr, W, b),
-                "label_acc": float(np.mean(y_hat_te == y_te)),
-                "label_f1": label_f1(y_te, y_hat_te),
-            })
-            print(f"[{ds.key}/{repr_name}/{cfg.name}] "
-                  f"concept_acc={concept_acc[repr_name]:.4f} "
-                  f"label_acc={rows[-1]['label_acc']:.4f} "
-                  f"train_nll={rows[-1]['train_nll']:.4f}")
+        y_hat_te = np.argmax(C_te @ W.T + b, axis=1)
+        label_f1 = float(f1_score(y_te, y_hat_te, average="micro", zero_division=0))
+        rows.append({
+            "dataset": ds.key,
+            "repr": repr_name,
+            "concept_f1": concept_f1[repr_name],
+            "label_f1": label_f1,
+        })
+        print(f"[{ds.key}/{repr_name}/dense] concept_f1={concept_f1[repr_name]:.4f} label_f1={label_f1:.4f}")
     return rows
+
+
+def _write_tex(rows: list[dict]) -> None:
+    by_dataset: dict[str, dict[str, dict]] = {}
+    for r in rows:
+        by_dataset.setdefault(r["dataset"], {})[r["repr"]] = r
+
+    lines = [
+        r"\begin{tabular}{lrrrr}",
+        r"    \toprule",
+        r"    & \multicolumn{2}{c}{\sc Concept $F_1$ (micro)} & \multicolumn{2}{c}{\sc Label $F_1$ (micro)} \\",
+        r"    \cmidrule(lr){2-3} \cmidrule(lr){4-5}",
+        r"    {\sc Dataset} & {\sc prob} & {\sc logit} & {\sc prob} & {\sc logit} \\",
+        r"    \midrule",
+    ]
+    for key in _DATASETS:
+        if key not in by_dataset:
+            continue
+        display = _DATASETS[key].display
+        d = by_dataset[key]
+        lines.append(
+            f"    {display} & {d['prob']['concept_f1']:.3f} & {d['logit']['concept_f1']:.3f} "
+            f"& {d['prob']['label_f1']:.3f} & {d['logit']['label_f1']:.3f} \\\\"
+        )
+    lines += [r"    \bottomrule", r"\end{tabular}"]
+
+    _TEX_PATH.parent.mkdir(parents=True, exist_ok=True)
+    _TEX_PATH.write_text("\n".join(lines) + "\n")
+    print(f"wrote {_TEX_PATH}")
 
 
 def main() -> None:
@@ -194,8 +200,8 @@ def main() -> None:
 
     existing_rows: list[dict] = []
     done_datasets: set[str] = set()
-    if _OUT_PATH.exists() and not refit:
-        with open(_OUT_PATH, newline="") as f:
+    if _CSV_PATH.exists() and not refit:
+        with open(_CSV_PATH, newline="") as f:
             existing_rows = list(csv.DictReader(f))
         done_datasets = {r["dataset"] for r in existing_rows}
 
@@ -204,18 +210,26 @@ def main() -> None:
         if key not in _DATASETS:
             raise SystemExit(f"unknown dataset {key!r}; choices: {list(_DATASETS)}")
         if key in done_datasets and not refit:
-            print(f"=== {key} already in {_OUT_PATH}, skipping (pass --refit to recompute) ===")
+            print(f"=== {key} already in {_CSV_PATH}, skipping (pass --refit to recompute) ===")
             continue
         print(f"=== {key} ===")
         all_rows = [r for r in all_rows if r["dataset"] != key]
         all_rows.extend(run_dataset(_DATASETS[key], refit=refit))
 
-    _OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(_OUT_PATH, "w", newline="") as f:
+    # numeric fields survive the CSV round-trip as strings when reloaded from
+    # existing_rows above; cast back before writing the .tex table's {:.3f}s.
+    for r in all_rows:
+        r["concept_f1"] = float(r["concept_f1"])
+        r["label_f1"] = float(r["label_f1"])
+
+    _CSV_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(_CSV_PATH, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=_CSV_FIELDS)
         writer.writeheader()
         writer.writerows(all_rows)
-    print(f"wrote {_OUT_PATH}")
+    print(f"wrote {_CSV_PATH}")
+
+    _write_tex(all_rows)
 
 
 if __name__ == "__main__":
