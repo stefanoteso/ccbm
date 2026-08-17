@@ -73,7 +73,7 @@ similarities in [-1,1] and lam_pi penalizes an output magnitude, making it
 scale-dependent -- our activations are logits with std ~3.65.
 
 Usage:
-    uv run python calibrate_cdf_lambdas.py [regime ...]   # linear|backbone|vlm|selective
+    uv run python calibrate_cdf_lambdas.py [regime ...]   # linear|backbone|vlm
     WORKERS=64 uv run python calibrate_cdf_lambdas.py backbone
 """
 
@@ -93,10 +93,10 @@ import numpy as np
 from sklearn.metrics import f1_score
 
 from ccbm.cdf import (
-    ALPHA,
     CALIBRATED_PENALTIES,
     DENSE_LAM,
     MAX_ITER,
+    MULTINOMIAL_FITTERS,
     PENALTIES,
     footprint,
     lam_key,
@@ -123,22 +123,10 @@ _SELECTIVE_LAM_PI = (1e-5, 1e-4, 1e-3)
 
 
 def _fit(penalty: str, C, y, lam, max_iter: int = MAX_ITER):
-    """(W, b, converged). Uses the shared PENALTIES registry so the calibrator
-    can never drift from what the plot scripts actually fit."""
-    from ccbm.group_lasso import (
-        fit_elastic_net_multinomial,
-        fit_group_lasso_multinomial,
-        fit_lasso_multinomial,
-    )
-
-    if penalty == "lasso":
-        r = fit_lasso_multinomial(C, y, lam, max_iter=max_iter)
-    elif penalty == "glasso":
-        r = fit_group_lasso_multinomial(C, y, lam, max_iter=max_iter)
-    elif penalty == "enet":
-        r = fit_elastic_net_multinomial(C, y, lam, alpha=ALPHA, max_iter=max_iter)
-    else:
-        raise ValueError(penalty)
+    """(W, b, converged). Reads ccbm.cdf.MULTINOMIAL_FITTERS -- the same
+    registry PENALTIES is built from -- so the calibrator cannot drift from
+    what the plot scripts actually fit."""
+    r = MULTINOMIAL_FITTERS[penalty](C, y, lam, max_iter=max_iter)
     return r.W, r.b, r.converged
 
 
@@ -272,7 +260,7 @@ def run_linear(cache: dict) -> None:
                 cache[lam_key(q1.REGIME, key, q1.REPR, penalty)] = r
 
 
-def run_backbone(cache: dict, do_selective: bool = True) -> None:
+def run_backbone(cache: dict) -> None:
     for key, ds in q2._DATASETS.items():
         print(f"=== backbone/{key} ===", flush=True)
         if not (ds.model_dir / "_probe.pkl").exists():
@@ -307,15 +295,14 @@ def run_backbone(cache: dict, do_selective: bool = True) -> None:
                 if r:
                     cache[lam_key(q2.REGIME, key, repr_name, penalty)] = r
 
-        if do_selective:
-            C_tr = raw_probe.raw_activations(Z_tr)
-            C_sel, y_sel = _selection_split(
-                M_va.get("logit"), y_va, M_te["logit"], y_te, f"{key}/selective"
-            )
-            d_macro, d_micro, _fp = dense_reference(C_tr, y_tr, C_sel, y_sel)
-            r = calibrate_selective(C_tr, y_tr, C_sel, y_sel, d_macro, d_micro, key)
-            if r:
-                cache[lam_key(q2.REGIME, key, "selective", "enet")] = r
+        C_tr = raw_probe.raw_activations(Z_tr)
+        C_sel, y_sel = _selection_split(
+            M_va.get("logit"), y_va, M_te["logit"], y_te, f"{key}/selective"
+        )
+        d_macro, d_micro, _fp = dense_reference(C_tr, y_tr, C_sel, y_sel)
+        r = calibrate_selective(C_tr, y_tr, C_sel, y_sel, d_macro, d_micro, key)
+        if r:
+            cache[lam_key(q2.REGIME, key, "selective", "enet")] = r
 
 
 def run_vlm(cache: dict) -> None:
@@ -344,14 +331,11 @@ def main() -> None:
         if regime == "linear":
             run_linear(cache)
         elif regime == "backbone":
-            run_backbone(cache, do_selective=True)
-        elif regime == "selective":
-            run_backbone(cache, do_selective=True)
+            run_backbone(cache)
         elif regime == "vlm":
             run_vlm(cache)
         else:
-            raise SystemExit(f"unknown regime {regime!r}; "
-                             f"choices: linear, backbone, vlm, selective")
+            raise SystemExit(f"unknown regime {regime!r}; choices: linear, backbone, vlm")
         save_lambda_cache(cache)  # checkpoint after each regime
 
     print(f"\n=== results/cdf_lambdas.json: {len(cache)} cells "

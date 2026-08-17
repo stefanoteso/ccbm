@@ -46,8 +46,11 @@ import matplotlib.pyplot as plt
 from ccbm.experiments import grow_shrink_best_seed, minimal_k_star
 from ccbm.group_lasso import (
     fit_elastic_net_layer,
+    fit_elastic_net_multinomial,
     fit_group_lasso_layer,
+    fit_group_lasso_multinomial,
     fit_lasso_layer,
+    fit_lasso_multinomial,
 )
 from ccbm.model import fit_inference_layer
 
@@ -79,8 +82,23 @@ GROW_SHRINK_SEEDS = ("weight", "activation", "product")
 
 
 # --- penalties ---------------------------------------------------------------
+# Single source of truth for the three sparse penalties, at the "multinomial"
+# level (returns the full GroupLassoResult, including .converged) --
+# calibrate_cdf_lambdas.py reads this directly instead of re-dispatching by
+# name off its own copy, so it can never drift from what the plot scripts
+# below actually fit.
+MULTINOMIAL_FITTERS: dict[str, callable] = {
+    "lasso": fit_lasso_multinomial,
+    "glasso": fit_group_lasso_multinomial,
+    "enet": lambda C, y, lam, **kw: fit_elastic_net_multinomial(C, y, lam, alpha=ALPHA, **kw),
+}
+CALIBRATED_PENALTIES = ("lasso", "glasso", "enet")
+DENSE_LAM = 1.0
+
 # "dense" takes lam=1.0 as a fixed weak L2 and is never calibrated. The other
-# three all get their lambda from the cache.
+# three all get their lambda from the cache. These wrap the *_layer variants
+# (not MULTINOMIAL_FITTERS above) because they carry the non-convergence
+# warnings.warn -- silent for the calibrator's grid search, load-bearing here.
 PENALTIES: dict[str, callable] = {
     "dense": lambda C, y, lam: fit_inference_layer(C, y, sparse=False, lam=lam),
     "lasso": lambda C, y, lam: fit_lasso_layer(C, y, lam, max_iter=MAX_ITER, verbose=False),
@@ -89,8 +107,6 @@ PENALTIES: dict[str, callable] = {
         C, y, lam, alpha=ALPHA, max_iter=MAX_ITER, verbose=False
     ),
 }
-CALIBRATED_PENALTIES = ("lasso", "glasso", "enet")
-DENSE_LAM = 1.0
 
 
 def footprint(W: np.ndarray) -> int:
