@@ -275,6 +275,26 @@ def _warn_if_not_converged(
     warnings.warn(msg, stacklevel=3)
 
 
+def _fit_layer(
+    fit_fn: Callable[..., GroupLassoResult],
+    name: str,
+    C_train: np.ndarray,
+    y_train: np.ndarray,
+    lam: float,
+    max_iter: int,
+    verbose: bool,
+    **kwargs,
+) -> tuple[np.ndarray, np.ndarray]:
+    """ccbm.model.fit_inference_layer-compatible entry point shared by the
+    three fit_*_layer wrappers below: fit, then warn (loudly, since a
+    non-converged fit silently under-sparsifies and can invert the
+    conclusion of a global-vs-per-class sparsity comparison) if the solver
+    hit max_iter without reaching its convergence tolerance."""
+    result = fit_fn(C_train, y_train, lam, max_iter=max_iter, **kwargs)
+    _warn_if_not_converged(name, lam, max_iter, result, verbose)
+    return result.W, result.b
+
+
 def fit_group_lasso_layer(
     C_train: np.ndarray,
     y_train: np.ndarray,
@@ -282,15 +302,8 @@ def fit_group_lasso_layer(
     max_iter: int = 500,
     verbose: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """ccbm.model.fit_inference_layer-compatible entry point.
-
-    Warns (loudly, since a non-converged fit silently under-sparsifies and
-    can invert the conclusion of a global-vs-per-class sparsity comparison)
-    if the solver hit max_iter without reaching its convergence tolerance.
-    """
-    result = fit_group_lasso_multinomial(C_train, y_train, lam, max_iter=max_iter)
-    _warn_if_not_converged("fit_group_lasso_layer", lam, max_iter, result, verbose)
-    return result.W, result.b
+    return _fit_layer(fit_group_lasso_multinomial, "fit_group_lasso_layer",
+                       C_train, y_train, lam, max_iter, verbose)
 
 
 def fit_lasso_layer(
@@ -300,12 +313,9 @@ def fit_lasso_layer(
     max_iter: int = 500,
     verbose: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """ccbm.model.fit_inference_layer-compatible entry point for plain L1
-    (train.py's "l1" configs) -- same convergence-warning convention as
-    fit_group_lasso_layer."""
-    result = fit_lasso_multinomial(C_train, y_train, lam, max_iter=max_iter)
-    _warn_if_not_converged("fit_lasso_layer", lam, max_iter, result, verbose)
-    return result.W, result.b
+    """Plain L1 (train.py's "l1" configs)."""
+    return _fit_layer(fit_lasso_multinomial, "fit_lasso_layer",
+                       C_train, y_train, lam, max_iter, verbose)
 
 
 def fit_elastic_net_layer(
@@ -316,18 +326,10 @@ def fit_elastic_net_layer(
     max_iter: int = 500,
     verbose: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """ccbm.model.fit_inference_layer-compatible entry point for elastic net
-    -- same convergence-warning convention as fit_group_lasso_layer.
-
-    Note the ridge term makes the objective strongly convex, so this
+    """Note the ridge term makes the objective strongly convex, so this
     typically converges in FAR fewer iterations than the pure-L1 path at
     comparable sparsity (on wbcatt: alpha=0.99 hit max_iter=5000 without
     converging, alpha=0.5 converged in ~4.5k, alpha=0.1 in ~1.6k). Prefer
     this over fit_lasso_layer where the literature allows it."""
-    result = fit_elastic_net_multinomial(
-        C_train, y_train, lam, alpha=alpha, max_iter=max_iter
-    )
-    _warn_if_not_converged(
-        f"fit_elastic_net_layer(alpha={alpha})", lam, max_iter, result, verbose
-    )
-    return result.W, result.b
+    return _fit_layer(fit_elastic_net_multinomial, f"fit_elastic_net_layer(alpha={alpha})",
+                       C_train, y_train, lam, max_iter, verbose, alpha=alpha)
