@@ -38,9 +38,3 @@ class TrainedCBM:
 
     def predict_batch(self, C: np.ndarray) -> np.ndarray:
         return np.argmax(C @ self.W.T + self.b, axis=1)
-
-
-# Back-compat: models cached under models/*_backbone_full/ before the rename
-# were pickled as ccbm.adapter.TrainedCUBCBM; this alias lets them unpickle.
-# Removable after the next full retrain (train.py --backbone --refit).
-TrainedCUBCBM = TrainedCBM

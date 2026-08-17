@@ -64,7 +64,6 @@ class SelectiveResult:
     W: np.ndarray  # (m, k)
     b: np.ndarray  # (m,)
     o: np.ndarray  # (k,), >= 0
-    n_iter: int
     objective_history: list[float]
 
 
@@ -206,4 +205,4 @@ def fit_selective_layer(
             print(f"    selective iter {t}: obj={history[-1]:.6f} "
                   f"active_frac={float((C > o).mean()):.3f}", flush=True)
 
-    return SelectiveResult(W=W, b=b, o=o, n_iter=max_iter, objective_history=history)
+    return SelectiveResult(W=W, b=b, o=o, objective_history=history)

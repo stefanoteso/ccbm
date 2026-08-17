@@ -179,9 +179,8 @@ def build_reprs(ds: DatasetConfig, prob_probe, raw_probe, Z_tr, Z_te):
     return {r: (tr[r], te[r], *geom[r]) for r in tr}
 
 
-def _subtitle(fp: int, k_total: int, f1: float, n: int, lam) -> str:
-    lam_s = "-" if lam is None else (f"{lam:.4g}" if isinstance(lam, float) else str(lam))
-    return f"footprint {fp}/{k_total}  macro-F1 {f1:.3f}  n={n}  $\\lambda$={lam_s}"
+def _subtitle(fp: int, k_total: int, f1: float, n: int, lam: float) -> str:
+    return f"footprint {fp}/{k_total}  macro-F1 {f1:.3f}  n={n}  $\\lambda$={lam:.4g}"
 
 
 def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
