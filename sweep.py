@@ -26,9 +26,10 @@ from __future__ import annotations
 import os
 
 # See train.py's identical block for why: force single-threaded BLAS before
-# numpy is imported anywhere, so `run()`'s ProcessPoolExecutor workers below
-# don't each spawn their own C-core-wide BLAS thread pool (oversubscription
-# that can look like a hang on many-core machines).
+# numpy is imported anywhere, so per_instance_kstar's ProcessPoolExecutor
+# workers (called from `run()` below) don't each spawn their own
+# C-core-wide BLAS thread pool (oversubscription that can look like a hang
+# on many-core machines).
 for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
 
@@ -36,44 +37,19 @@ import argparse
 import csv
 import pickle
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
 
+from ccbm.cdf import N_SAMPLE, per_instance_kstar, sample_idx
 from ccbm.data import DATASETS
-from ccbm.experiments import (
-    grow_shrink_best_seed,
-    load_test_features_and_labels,
-    minimal_k_star,
-)
+from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import DEFAULT_CLIP_MODEL, feature_path, load_features
 from ccbm.model import concept_f1_categorical, label_f1
 from ccbm.paths import model_dir, model_dir_vlm
 
-_N_SAMPLE = 1000  # per-dataset test-instance subsample size, both regimes
-_GROW_SHRINK_SEEDS = ("weight", "activation", "product")
+_N_SAMPLE = N_SAMPLE  # per-dataset test-instance subsample size, both regimes
 _STAT_COLS = ["act", "wei", "prod", "gs"]
-
-
-def _process_chunk(W, b, groups, C_chunk, y_chunk):
-    out = []
-    for c, y in zip(C_chunk, y_chunk):
-        y = int(y)
-        kstars = minimal_k_star(W, b, y, c, groups=groups)
-        gs_size, gs_seed = grow_shrink_best_seed(
-            W, b, y, c, groups=groups, seed_names=_GROW_SHRINK_SEEDS
-        )
-        out.append(
-            (
-                kstars["activation"],
-                kstars["weight"],
-                kstars["product"],
-                gs_size,
-                gs_seed,
-            )
-        )
-    return out
 
 
 def run(name: str, W, b, C_sub, y_sub, groups, k_total: int, workers: int = 10) -> dict:
@@ -83,28 +59,14 @@ def run(name: str, W, b, C_sub, y_sub, groups, k_total: int, workers: int = 10) 
         f"  [{name}] dispatching {len(y_sub)} instances across {workers} workers...",
         flush=True,
     )
-    chunks = [c for c in np.array_split(np.arange(len(y_sub)), workers) if len(c)]
-    results = [None] * len(y_sub)
-    with ProcessPoolExecutor(max_workers=workers) as ex:
-        futs = {
-            ex.submit(_process_chunk, W, b, groups, C_sub[chunk], y_sub[chunk]): chunk
-            for chunk in chunks
-        }
-        done = 0
-        for fut in as_completed(futs):
-            chunk = futs[fut]
-            for local_i, row in zip(chunk, fut.result()):
-                results[local_i] = row
-            done += len(chunk)
-            print(f"  [{name}] {done}/{len(y_sub)} instances done", flush=True)
-
+    result = per_instance_kstar(W, b, C_sub, y_sub, groups, box=None, workers=workers)
     arrs = {
-        "act": np.array([r[0] for r in results]),
-        "wei": np.array([r[1] for r in results]),
-        "prod": np.array([r[2] for r in results]),
-        "gs": np.array([r[3] for r in results]),
+        "act": result["activation"],
+        "wei": result["weight"],
+        "prod": result["product"],
+        "gs": result["gs"],
     }
-    gs_seeds = [r[4] for r in results]
+    gs_seeds = result["gs_seed"]
 
     print(
         f"\n=== {name} (n={len(y_sub)}, k_total={k_total}, n_groups={len(groups)}) ===",
@@ -158,12 +120,10 @@ def _sweep_no_backbone(name, loader_fn, cache_dir, n_sample, workers=10) -> list
         with open(pkl, "rb") as f:
             W, b = pickle.load(f)
         y_hat = np.argmax(C_te @ W.T + b, axis=1)
-        # Fresh rng per config (fixed seed 0): every config draws the SAME
-        # subsample of the (per-dataset, config-invariant) test set, so
-        # within-dataset comparisons across configs are paired.
-        idx = np.random.default_rng(0).choice(
-            len(y_hat), size=min(n_sample, len(y_hat)), replace=False
-        )
+        # Fresh sample_idx call per config (fixed seed 0): every config draws
+        # the SAME subsample of the (per-dataset, config-invariant) test set,
+        # so within-dataset comparisons across configs are paired.
+        idx = sample_idx(len(y_hat), n_sample)
         rows.append(
             run(
                 f"{name} / {config}",
@@ -260,13 +220,11 @@ def _sweep_backbone(
             f"  [{name}/{config}] label_f1={lf1:.3f} concept_f1={cf1:.3f}", flush=True
         )
 
-        # Fresh rng per config (same seed): every config draws the SAME
-        # subsample of the (per-dataset, config-invariant) test set, so
+        # Fresh sample_idx call per config (same seed): every config draws the
+        # SAME subsample of the (per-dataset, config-invariant) test set, so
         # within-dataset comparisons across configs are paired -- same
         # pattern as _sweep_no_backbone above.
-        idx = np.random.default_rng(seed).choice(
-            len(y_hat_te), size=min(n_sample, len(y_hat_te)), replace=False
-        )
+        idx = sample_idx(len(y_hat_te), n_sample, seed)
         row = run(
             f"{name} / {config}",
             model.W,
@@ -334,9 +292,7 @@ def _sweep_weak_vlm(
         lf1 = label_f1(y_te, y_hat_te)
         print(f"  [{name}/{config}] label_f1={lf1:.3f}", flush=True)
 
-        idx = np.random.default_rng(seed).choice(
-            len(y_hat_te), size=min(n_sample, len(y_hat_te)), replace=False
-        )
+        idx = sample_idx(len(y_hat_te), n_sample, seed)
         row = run(
             f"{name} / {config}",
             model.W,

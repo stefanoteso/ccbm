@@ -141,10 +141,11 @@ def _process_chunk(W, b, groups, box, C_chunk, y_chunk):
     for c, y in zip(C_chunk, y_chunk):
         y = int(y)
         row = minimal_k_star(W, b, y, c, groups=groups, box=box)
-        gs_size, _ = grow_shrink_best_seed(
+        gs_size, gs_seed = grow_shrink_best_seed(
             W, b, y, c, groups=groups, seed_names=GROW_SHRINK_SEEDS, box=box
         )
         row["gs"] = gs_size
+        row["gs_seed"] = gs_seed
         out.append(row)
     return out
 
@@ -153,7 +154,10 @@ def per_instance_kstar(W, b, C, y, groups, box, workers: int = WORKERS) -> dict[
     """Per-instance minimal heuristic k* (binary search, three heuristics) and
     grow-shrink's own best-of-3-seed weak-CAXp size, all under the SAME box
     and group structure -- so the four series in one plot are directly
-    comparable."""
+    comparable. Also returns "gs_seed" (str per instance, the winning seed
+    name) -- unused by the plot scripts but exact per-instance data
+    sweep.py's stats need, so it is computed here once rather than in a
+    second parallel driver."""
     chunks = [c for c in np.array_split(np.arange(len(y)), workers) if len(c)]
     results: list[dict | None] = [None] * len(y)
     with ProcessPoolExecutor(max_workers=workers) as ex:
@@ -165,10 +169,12 @@ def per_instance_kstar(W, b, C, y, groups, box, workers: int = WORKERS) -> dict[
             chunk = futs[fut]
             for local_i, row in zip(chunk, fut.result()):
                 results[local_i] = row
-    return {
+    out = {
         key: np.array([r[key] for r in results])
         for key in ("activation", "weight", "product", "gs")
     }
+    out["gs_seed"] = [r["gs_seed"] for r in results]
+    return out
 
 
 def sample_idx(n: int, n_sample: int = N_SAMPLE, seed: int = SEED) -> np.ndarray:
