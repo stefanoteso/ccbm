@@ -22,7 +22,7 @@
 # earlier ones.  Set REFIT=--refit to force a full refit/resweep from
 # scratch instead:  REFIT=--refit ./reproduce.sh
 #
-# Datasets: cub, celeba, zoo, car, mushroom, nursery, derm7pt, wbcatt (see
+# Datasets: cub, celeba, car, mushroom, nursery, derm7pt, wbcatt (see
 # ccbm.data.DATASETS/BACKBONE_DATASETS). Phase -1 below downloads everything
 # it can script; two datasets need a manual step it cannot automate:
 #   * CelebA needs the `kaggle` CLI configured with credentials (its own
@@ -70,7 +70,6 @@ download_uci() {
         echo "  WARNING: download failed for $slug, skipping"
     fi
 }
-download_uci 111 zoo zoo zoo.data
 download_uci 19 "car+evaluation" car_evaluation car.data
 download_uci 73 mushroom mushroom agaricus-lepiota.data
 download_uci 76 nursery nursery nursery.data
@@ -223,7 +222,7 @@ def row(name, n_classes, n_concepts, n_categ, n_tr, n_val, n_te):
     print(f"{name:15s} classes={n_classes:4d}  concepts={n_concepts:4d}  categorical={n_categ:3d}  "
           f"train={n_tr:7d}  val={n_val:6d}  test={n_te:6d}")
 
-for name, key in [("CUB", "cub"), ("CelebA", "celeba"), ("Zoo", "zoo"),
+for name, key in [("CUB", "cub"), ("CelebA", "celeba"),
                    ("Car Evaluation", "car"), ("Mushroom", "mushroom"),
                    ("Nursery", "nursery"), ("Derm7pt", "derm7pt"), ("WBCAtt", "wbcatt")]:
     loader, root = DATASETS[key]
@@ -319,7 +318,6 @@ train_no_backbone() {
     $TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset "$dataset"
 }
 train_no_backbone cub CUB_200_2011 attributes.txt
-train_no_backbone zoo zoo zoo.data
 train_no_backbone car car_evaluation car.data
 train_no_backbone mushroom mushroom agaricus-lepiota.data
 train_no_backbone nursery nursery nursery.data

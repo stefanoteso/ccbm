@@ -6,11 +6,13 @@ probabilities bounds the adversary's C*, at a potential accuracy cost we
 need to rule out).
 
 Dense inference layer ONLY (lam=1.0, ccbm.model.fit_inference_layer's
-default, matching kstar_cdf.py's/train.py's own dense config): the sparse
-(lasso/group-lasso) configs' lambdas are calibrated purely to match footprint
-between prob and logit (see kstar_cdf.py's docstring), not for accuracy, and
-CUB's specifically failed to converge within max_iter=5000 -- not a fair or
-reliable accuracy comparison, so out of scope here.
+default, the same fixed weak L2 every other dense cell in this repo uses).
+The sparse configs are deliberately out of scope: their lambdas are each
+calibrated independently against their own dense fit's F1
+(calibrate_cdf_lambdas.py), so prob and logit land at DIFFERENT footprints and
+an accuracy comparison across them would confound the representation with the
+sparsity level. Dense is the one setting where both sides are unambiguously
+matched -- same penalty, same lambda, full footprint.
 
 Two metrics, both MICRO-averaged (pooled TP/FP/FN, not averaged per-concept-
 variable or per-class):

@@ -4,7 +4,7 @@ on top of a concept probe over precomputed frozen CLIP features
 (--backbone; run embed.py first).
 
 Datasets: every key in ccbm.data.DATASETS supports no-backbone (cub, celeba,
-derm7pt, wbcatt, and the UCI sets zoo/car/mushroom/nursery); --backbone is
+derm7pt, wbcatt, and the UCI sets car/mushroom/nursery); --backbone is
 further restricted to ccbm.data.BACKBONE_DATASETS (cub, celeba, derm7pt,
 wbcatt -- the image-based ones, since it needs embed.py's CLIP features).
 
@@ -196,14 +196,14 @@ def _find_collapse_bracket(
     tracking only the walk's last two steps (as an earlier version of this
     function did) anchors `hi` correctly but leaves `lo` one exponential
     step below `hi` regardless of how much EARLIER the real, gradual
-    degradation actually started -- e.g. on Zoo, support was already
+    degradation actually started -- e.g. on small UCI sets, support was already
     falling by lam~0.01 while collapse (support==0) didn't hit until
     lam~0.4, a 40x-wide real transition that a last-two-steps bracket would
     have missed almost entirely, again starving pick_sparsity_anchors of
     distinct targets to snap to.
 
     Threshold is on SUPPORT, not F1: macro F1's chance-level floor depends
-    on the dataset's class count/imbalance (e.g. ~0.08 on Zoo's 7 classes),
+    on the dataset's class count/imbalance (e.g. ~0.5 on a 2-class UCI set),
     so a fixed F1-ratio threshold either never triggers on some datasets or
     triggers too early on others -- support is the actual, dataset-
     independent quantity this search cares about.

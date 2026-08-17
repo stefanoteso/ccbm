@@ -1,5 +1,5 @@
 """Q1: k*/grow-shrink CDF plots for PURE LINEAR inference layers on the UCI
-datasets (Zoo, Car Evaluation, Mushroom, Nursery).
+datasets (Car Evaluation, Mushroom, Nursery).
 
 No backbone: the inference layer is fit directly on the datasets' own
 ground-truth binary concept labels, so there is no probe and no
@@ -10,7 +10,7 @@ The only axis is the sparsification strategy: dense vs. lasso vs. elastic net
 
 C* is the default box [0,1]^k intersected with the probability simplex on each
 real one-hot attribute group (all four datasets have genuine categorical
-attributes -- Zoo 1 group, Car 6, Mushroom 22, Nursery 8), matching the
+attributes -- Car 6, Mushroom 22, Nursery 8, covering every concept), matching the
 convention the no-backbone k* table (results/kstar_sweep.csv) already uses.
 Because the concepts are bounded AND the bound is declared, Prop 1's
 precondition (i) fails throughout Q1 by construction: this regime isolates
@@ -19,11 +19,6 @@ the favourable representation.
 
 Lambdas come from results/cdf_lambdas.json (calibrate_cdf_lambdas.py); the
 repr slot in the cache key is the literal "gt" (ground-truth concepts).
-
-CAVEAT on Zoo: it has 101 instances total, 21 of them test. Its CDF is
-therefore over 21 points and its "label F1 within 10% of dense" calibration
-budget is correspondingly noisy. Reported as-is rather than dropped, but do
-not read fine structure into the Zoo panel.
 
 Usage:
     uv run python kstar_cdf_linear.py [dataset ...] [--refit]
@@ -59,25 +54,25 @@ REGIME = "linear"
 REPR = "gt"  # ground-truth binary concepts; no representation axis in Q1
 PENALTY_LIST = ("dense", "lasso", "glasso", "enet")
 
-_DISPLAY = {"zoo": "Zoo", "car": "Car Evaluation", "mushroom": "Mushroom",
-            "nursery": "Nursery"}
+_DISPLAY = {"car": "Car Evaluation", "mushroom": "Mushroom", "nursery": "Nursery"}
 
 
 def load_split(key: str):
-    """(C_tr, y_tr, C_te, y_te, groups) from the dataset's own concept labels.
-    Rows with no label are already excluded by the loaders; split==0 is train
-    and split==2 test, matching every other regime here."""
+    """(C_tr, y_tr, C_va, y_va, C_te, y_te, groups) from the dataset's own
+    concept labels. The loaders carve a val bucket out of train
+    (ccbm.data.ensure_val_split); lambda is selected on val, and only test is
+    plotted."""
     loader, root = DATASETS[key]
     d = loader(root)
-    tr, te = d.split == 0, d.split == 2
+    tr, va, te = d.split == 0, d.split == 1, d.split == 2
     C, y = d.concept_labels.astype(np.float64), d.labels.astype(int)
-    return C[tr], y[tr], C[te], y[te], d.attribute_groups
+    return C[tr], y[tr], C[va], y[va], C[te], y[te], d.attribute_groups
 
 
 def run_dataset(key: str, refit: bool = False) -> None:
     cache = load_lambda_cache()
     try:
-        C_tr, y_tr, C_te, y_te, groups = load_split(key)
+        C_tr, y_tr, _C_va, _y_va, C_te, y_te, groups = load_split(key)
     except (FileNotFoundError, NotADirectoryError) as e:
         print(f"  (skipping {key} -- {e})", flush=True)
         return

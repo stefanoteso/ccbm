@@ -14,7 +14,6 @@ from ccbm.data import (
     load_mushroom,
     load_nursery,
     load_wbcatt,
-    load_zoo,
 )
 
 
@@ -73,19 +72,6 @@ def test_one_hot_vote_per_group_never_leaves_a_group_all_zero():
 
     one_hot = _one_hot_vote_per_group(vote_share, groups, rng)
     assert np.all(one_hot.sum(axis=1) == 1)
-
-
-def test_load_zoo_shape_and_groups():
-    data = load_zoo("datasets/zoo")
-    assert data.concept_labels.shape == (101, 21)
-    assert len(data.class_names) == 7
-    # only "legs" is a genuine categorical group; the 15 booleans are ungrouped
-    assert len(data.attribute_groups) == 1
-    assert len(data.attribute_groups[0]) == 6
-    # every legs group sums to 1 (one-hot), booleans are plain 0/1
-    assert np.all(data.concept_labels[:, data.attribute_groups[0]].sum(axis=1) == 1)
-    assert set(np.unique(data.concept_labels)) <= {0.0, 1.0}
-    assert (data.split == 0).sum() + (data.split == 2).sum() == 101
 
 
 def test_load_car_evaluation_shape_and_groups():

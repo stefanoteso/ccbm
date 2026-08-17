@@ -202,10 +202,9 @@ def _no_backbone_all(workers: int) -> dict[str, list[dict]]:
     # (dataset key, display name) -- sorted fastest -> slowest (by
     # concept/group count, the main cost driver). n_sample=_N_SAMPLE
     # throughout; _sweep_no_backbone caps it at the actual test-set size
-    # (e.g. Zoo's 21), so this is safe even for tiny datasets.
+    # (e.g. Car Evaluation's 346), so this is safe even for small datasets.
     specs = [
         ("celeba", "CelebA"),
-        ("zoo", "Zoo"),
         ("car", "Car Eval"),
         ("nursery", "Nursery"),
         ("derm7pt", "Derm7pt"),

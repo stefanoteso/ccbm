@@ -12,14 +12,25 @@ the dense fit's, i.e.
     minimize   footprint(W)
     subject to label_f1 >= 0.90 * dense_label_f1
 
-`label_f1` is ccbm.model.label_f1 = MACRO-averaged F1 on the TEST split --
-both chosen to match `train.py`'s existing anchor search, whose
+`label_f1` is ccbm.model.label_f1 = MACRO-averaged F1, evaluated on the
+VALIDATION split -- never on test, which is what the CDFs are computed over.
+Selecting lambda on the same split the plots report would make the reported F1
+optimistically biased and fit lambda to test noise. Datasets without a native
+val split (CUB and every UCI set) get one carved out of train by
+ccbm.data.ensure_val_split (10% of train, stratified, fixed seed); CelebA,
+Derm7pt and WBCAtt ship their own.
+
+Macro (rather than micro) matches `train.py`'s existing anchor search, whose
 `pick_sparsity_anchors` targets are ratios of a dense_f1 computed the same
 way, with 0.90 among them, so the two lambda families stay methodologically
-comparable. Micro F1 is also reported per cell because the choice matters: on
-derm7pt the sparse fits score macro 0.29 against dense 0.30 (a ~0.03 absolute
-budget) while micro is 0.663 against 0.653 -- essentially flat, so a micro
-budget would not constrain anything there.
+comparable. Micro is also reported per cell because the choice matters: on
+derm7pt the sparse fits score macro ~0.29 against dense ~0.30 (a ~0.03
+absolute budget) while micro is ~0.66 against ~0.65 -- essentially flat, so a
+micro budget would not constrain anything there.
+
+If a cell has NO val instances (ensure_val_split declines when a class would
+be left with no training data), selection falls back to test and says so
+loudly in the log -- it is a methodological compromise, not a silent one.
 
 `footprint` = concept COLUMNS with any nonzero weight across ALL classes --
 the quantity Prop 2's exact-zero condition speaks to (a concept with a nonzero
@@ -131,13 +142,14 @@ def _fit(penalty: str, C, y, lam, max_iter: int = MAX_ITER):
     return r.W, r.b, r.converged
 
 
-def _eval(penalty, C_tr, y_tr, C_te, y_te, lam):
+def _eval(penalty, C_tr, y_tr, C_sel, y_sel, lam):
     """One grid candidate: (lam, macro_f1, footprint, converged, micro_f1).
+    Fit on train, SCORED ON THE SELECTION (validation) SPLIT -- never on test.
     Module-level so ProcessPoolExecutor can pickle it."""
     W, b, conv = _fit(penalty, C_tr, y_tr, lam)
-    y_hat = np.argmax(C_te @ W.T + b, axis=1)
-    return (lam, float(label_f1(y_te, y_hat)), footprint(W), bool(conv),
-            float(f1_score(y_te, y_hat, average="micro", zero_division=0)))
+    y_hat = np.argmax(C_sel @ W.T + b, axis=1)
+    return (lam, float(label_f1(y_sel, y_hat)), footprint(W), bool(conv),
+            float(f1_score(y_sel, y_hat, average="micro", zero_division=0)))
 
 
 def _bracket(penalty, C_tr, y_tr, growth: float = 3.0, max_steps: int = 30):
@@ -158,16 +170,28 @@ def _bracket(penalty, C_tr, y_tr, growth: float = 3.0, max_steps: int = 30):
     return lo, lam
 
 
-def dense_reference(C_tr, y_tr, C_te, y_te):
-    """(macro_f1, micro_f1, footprint) of the dense fit -- the budget anchor."""
+def _selection_split(C_va, y_va, C_te, y_te, tag: str):
+    """(C, y) to select lambda on: validation when it exists, else test with a
+    loud warning. Never silently falls back -- selecting on the split the CDFs
+    are computed over biases the reported F1 and fits lambda to test noise."""
+    if C_va is not None and len(y_va) > 0:
+        return C_va, y_va
+    print(f"  [{tag}] WARNING: no validation instances available; selecting lambda on "
+          f"TEST. Reported F1 at this lambda is optimistically biased.", flush=True)
+    return C_te, y_te
+
+
+def dense_reference(C_tr, y_tr, C_sel, y_sel):
+    """(macro_f1, micro_f1, footprint) of the dense fit on the SELECTION
+    split -- the budget anchor the 90% floor is taken from."""
     W, b = PENALTIES["dense"](C_tr, y_tr, DENSE_LAM)
-    y_hat = np.argmax(C_te @ W.T + b, axis=1)
-    return (float(label_f1(y_te, y_hat)),
-            float(f1_score(y_te, y_hat, average="micro", zero_division=0)),
+    y_hat = np.argmax(C_sel @ W.T + b, axis=1)
+    return (float(label_f1(y_sel, y_hat)),
+            float(f1_score(y_sel, y_hat, average="micro", zero_division=0)),
             footprint(W))
 
 
-def calibrate_cell(penalty, C_tr, y_tr, C_te, y_te, dense_f1, dense_micro, tag) -> dict | None:
+def calibrate_cell(penalty, C_tr, y_tr, C_sel, y_sel, dense_f1, dense_micro, tag) -> dict | None:
     lo, hi = _bracket(penalty, C_tr, y_tr)
     # Widen one growth step below `lo`. _bracket walks lambda by x3 and snaps
     # `lo` to the first step where the footprint visibly dropped, using a cheap
@@ -180,7 +204,7 @@ def calibrate_cell(penalty, C_tr, y_tr, C_te, y_te, dense_f1, dense_micro, tag) 
     print(f"  [{tag}/{penalty}] bracket [{lo:.3g}, {hi:.3g}], {len(grid)} candidates...",
           flush=True)
     with ProcessPoolExecutor(max_workers=min(_WORKERS, len(grid))) as ex:
-        rows = list(ex.map(_eval, *zip(*[(penalty, C_tr, y_tr, C_te, y_te, g) for g in grid])))
+        rows = list(ex.map(_eval, *zip(*[(penalty, C_tr, y_tr, C_sel, y_sel, g) for g in grid])))
 
     floor = _F1_BUDGET * dense_f1
     feasible = [r for r in rows if r[1] >= floor]
@@ -196,7 +220,7 @@ def calibrate_cell(penalty, C_tr, y_tr, C_te, y_te, dense_f1, dense_micro, tag) 
             "dense_f1": dense_f1, "dense_micro": dense_micro, "converged": conv}
 
 
-def calibrate_selective(C_tr, y_tr, C_te, y_te, dense_f1, dense_micro, tag) -> dict | None:
+def calibrate_selective(C_tr, y_tr, C_sel, y_sel, dense_f1, dense_micro, tag) -> dict | None:
     """Joint (lam_w, lam_pi) grid for Selective CBM: sparsest W subject to the
     same F1 budget. Sequential, not pooled -- each candidate is a full joint
     fit of (W, b, o), so the grid is deliberately small."""
@@ -205,12 +229,12 @@ def calibrate_selective(C_tr, y_tr, C_te, y_te, dense_f1, dense_micro, tag) -> d
     for lam_w in _SELECTIVE_LAM_W:
         for lam_pi in _SELECTIVE_LAM_PI:
             res = fit_selective_layer(C_tr, y_tr, lam_w=lam_w, lam_pi=lam_pi)
-            P_te = gate(C_te, res.o)
-            y_hat = np.argmax(P_te @ res.W.T + res.b, axis=1)
-            f1 = float(label_f1(y_te, y_hat))
-            micro = float(f1_score(y_te, y_hat, average="micro", zero_division=0))
+            P_sel = gate(C_sel, res.o)
+            y_hat = np.argmax(P_sel @ res.W.T + res.b, axis=1)
+            f1 = float(label_f1(y_sel, y_hat))
+            micro = float(f1_score(y_sel, y_hat, average="micro", zero_division=0))
             fp = footprint(res.W)
-            active = float((C_te > res.o).mean())
+            active = float((C_sel > res.o).mean())
             print(f"  [{tag}/selective] lam_w={lam_w:.4g} lam_pi={lam_pi:.4g} "
                   f"footprint={fp} macro-F1={f1:.4f} active_frac={active:.3f}", flush=True)
             if f1 >= floor and (best is None or (fp, -f1) < (best["footprint"], -best["f1"])):
@@ -231,15 +255,16 @@ def run_linear(cache: dict) -> None:
     for key in q1._DISPLAY:
         print(f"=== linear/{key} ===", flush=True)
         try:
-            C_tr, y_tr, C_te, y_te, _groups = q1.load_split(key)
+            C_tr, y_tr, C_va, y_va, C_te, y_te, _groups = q1.load_split(key)
         except (FileNotFoundError, NotADirectoryError) as e:
             print(f"  (skipping {key} -- {e})", flush=True)
             continue
-        d_macro, d_micro, d_fp = dense_reference(C_tr, y_tr, C_te, y_te)
-        print(f"  dense macro-F1={d_macro:.4f} micro-F1={d_micro:.4f} footprint={d_fp}",
-              flush=True)
+        C_sel, y_sel = _selection_split(C_va, y_va, C_te, y_te, f"linear/{key}")
+        d_macro, d_micro, d_fp = dense_reference(C_tr, y_tr, C_sel, y_sel)
+        print(f"  dense macro-F1={d_macro:.4f} micro-F1={d_micro:.4f} footprint={d_fp} "
+              f"(selection split n={len(y_sel)})", flush=True)
         for penalty in CALIBRATED_PENALTIES:
-            r = calibrate_cell(penalty, C_tr, y_tr, C_te, y_te, d_macro, d_micro,
+            r = calibrate_cell(penalty, C_tr, y_tr, C_sel, y_sel, d_macro, d_micro,
                                f"linear/{key}")
             if r:
                 cache[lam_key(q1.REGIME, key, q1.REPR, penalty)] = r
@@ -252,30 +277,41 @@ def run_backbone(cache: dict, do_selective: bool = True) -> None:
             print(f"  (skipping {key} -- {ds.model_dir}/_probe.pkl not present)", flush=True)
             continue
         feat = load_features(feature_path(ds.key))
-        tr = feat["split"] == 0
+        tr, va = feat["split"] == 0, feat["split"] == 1
         Z_tr, C_gt_tr = feat["features"][tr], feat["concept_labels"][tr]
         y_tr = feat["labels"][tr].astype(int)
+        Z_va, y_va = feat["features"][va], feat["labels"][va].astype(int)
         Z_te, y_te = load_test_features_and_labels(feat)
         prob_probe, raw_probe = q2.load_probes(ds, Z_tr, C_gt_tr)
-        reprs = q2.build_reprs(ds, prob_probe, raw_probe, Z_tr, Z_te)
+        # Same three representations the plot script builds, on train and on the
+        # selection split -- via q2.repr_matrices so the definitions cannot drift.
+        M_tr = q2.repr_matrices(prob_probe, raw_probe, Z_tr)
+        M_va = q2.repr_matrices(prob_probe, raw_probe, Z_va) if va.any() else {}
+        M_te = q2.repr_matrices(prob_probe, raw_probe, Z_te)
 
-        for repr_name, (C_tr, C_te, _g, _b) in reprs.items():
-            d_macro, d_micro, d_fp = dense_reference(C_tr, y_tr, C_te, y_te)
+        for repr_name, C_tr in M_tr.items():
+            C_sel, y_sel = _selection_split(
+                M_va.get(repr_name), y_va, M_te[repr_name], y_te, f"{key}/{repr_name}"
+            )
+            d_macro, d_micro, d_fp = dense_reference(C_tr, y_tr, C_sel, y_sel)
             print(f" [{key}/{repr_name}] dense macro-F1={d_macro:.4f} "
-                  f"micro-F1={d_micro:.4f} footprint={d_fp}", flush=True)
+                  f"micro-F1={d_micro:.4f} footprint={d_fp} "
+                  f"(selection split n={len(y_sel)})", flush=True)
             for penalty in ds.penalties:
                 if penalty == "dense":
                     continue
-                r = calibrate_cell(penalty, C_tr, y_tr, C_te, y_te, d_macro, d_micro,
+                r = calibrate_cell(penalty, C_tr, y_tr, C_sel, y_sel, d_macro, d_micro,
                                    f"{key}/{repr_name}")
                 if r:
                     cache[lam_key(q2.REGIME, key, repr_name, penalty)] = r
 
         if do_selective:
             C_tr = raw_probe.raw_activations(Z_tr)
-            C_te = raw_probe.raw_activations(Z_te)
-            d_macro, d_micro, _fp = dense_reference(C_tr, y_tr, C_te, y_te)
-            r = calibrate_selective(C_tr, y_tr, C_te, y_te, d_macro, d_micro, key)
+            C_sel, y_sel = _selection_split(
+                M_va.get("logit"), y_va, M_te["logit"], y_te, f"{key}/selective"
+            )
+            d_macro, d_micro, _fp = dense_reference(C_tr, y_tr, C_sel, y_sel)
+            r = calibrate_selective(C_tr, y_tr, C_sel, y_sel, d_macro, d_micro, key)
             if r:
                 cache[lam_key(q2.REGIME, key, "selective", "enet")] = r
 
@@ -286,12 +322,14 @@ def run_vlm(cache: dict) -> None:
         if not q3.scores_path(vocab).exists():
             print(f"  (skipping {vocab} -- scores not present)", flush=True)
             continue
-        C_tr, y_tr, C_te, y_te = q3.load_scores(vocab)
-        d_macro, d_micro, d_fp = dense_reference(C_tr, y_tr, C_te, y_te)
+        C_tr, y_tr, C_va, y_va, C_te, y_te = q3.load_scores(vocab)
+        C_sel, y_sel = _selection_split(C_va, y_va, C_te, y_te, f"vlm/{vocab}")
+        d_macro, d_micro, d_fp = dense_reference(C_tr, y_tr, C_sel, y_sel)
         print(f"  k={C_te.shape[1]} dense macro-F1={d_macro:.4f} micro-F1={d_micro:.4f} "
-              f"footprint={d_fp}", flush=True)
+              f"footprint={d_fp} (selection split n={len(y_sel)})", flush=True)
         for penalty in CALIBRATED_PENALTIES:
-            r = calibrate_cell(penalty, C_tr, y_tr, C_te, y_te, d_macro, d_micro, f"vlm/{vocab}")
+            r = calibrate_cell(penalty, C_tr, y_tr, C_sel, y_sel, d_macro, d_micro,
+                               f"vlm/{vocab}")
             if r:
                 cache[lam_key(q3.REGIME, vocab, q3.REPR, penalty)] = r
 

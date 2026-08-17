@@ -1,4 +1,4 @@
-"""Dataset loaders: CUB-200-2011, CelebA, and four UCI tabular datasets (Zoo,
+"""Dataset loaders: CUB-200-2011, CelebA, and three UCI tabular datasets (
 Car Evaluation, Mushroom, Nursery)."""
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ def _one_hot_vote_per_group(
 @dataclass
 class Data:
     """Homogeneous schema shared by every dataset loader below (CUB, CelebA,
-    and the four UCI tabular sets): same fields regardless of whether the
+    and the three UCI tabular sets): same fields regardless of whether the
     dataset has images, one-hot concept groups, or a val split. Datasets that
     don't have a given field's source information just fill it with the
     empty/trivial value (e.g. image_paths=[] for tabular sets,
@@ -70,7 +70,8 @@ def load_cub(root: str | Path) -> Data:
     per-attribute threshold is not one-hot in general (0/200 CUB classes were,
     empirically) and why filtering to a fixed attribute subset first (as Koh et
     al.'s 112-attribute list does) was tried and rejected (fabricates the wrong
-    winner in 60.8% of class-groups). CUB has no val split, so `split` is 0/2 only.
+    winner in 60.8% of class-groups). CUB ships no native val split, so one is
+    carved out of its canonical train portion by ensure_val_split.
 
     Matching Koh et al. 2020's own preprocessing (github.com/yewsiang/
     ConceptBottleneck, CUB/generate_new_data.py: "Use train.pkl to aggregate
@@ -146,7 +147,7 @@ def load_cub(root: str | Path) -> Data:
         vote_share, attribute_groups, np.random.default_rng(0)
     )
     concept_labels = class_attrs[labels].astype(np.float32)
-    split = np.where(split_is_train, 0, 2)
+    split = ensure_val_split(np.where(split_is_train, 0, 2), labels)
 
     return Data(
         image_paths=image_paths,
@@ -214,7 +215,8 @@ def load_celeba(
 
 def _stratified_split(labels: np.ndarray, train_frac: float, seed: int) -> np.ndarray:
     """Per-class shuffled split so small classes aren't wiped out of train or
-    test. Returns an int split array (0=train, 2=test; no val bucket)."""
+    test. Returns an int split array (0=train, 2=test; no val bucket -- call
+    ensure_val_split to carve one out of the train portion)."""
     rng = np.random.default_rng(seed)
     split_is_train = np.zeros(len(labels), dtype=bool)
     for cls in np.unique(labels):
@@ -224,6 +226,64 @@ def _stratified_split(labels: np.ndarray, train_frac: float, seed: int) -> np.nd
         n_train = min(n_train, len(idx) - 1) if len(idx) > 1 else len(idx)
         split_is_train[idx[:n_train]] = True
     return np.where(split_is_train, 0, 2)
+
+
+VAL_FRAC = 0.10  # 10% of the TRAIN portion, leaving the test split untouched
+VAL_SEED = 0
+
+
+def ensure_val_split(
+    split: np.ndarray,
+    labels: np.ndarray,
+    val_frac: float = VAL_FRAC,
+    seed: int = VAL_SEED,
+    min_per_class: int = 2,
+) -> np.ndarray:
+    """Return `split` with a validation bucket (1) carved out of the TRAIN
+    portion (0), stratified per class. Test (2) is never touched.
+
+    Idempotent and side-effect free: if `split` already contains any 1s (a
+    native val split -- CelebA, Derm7pt, WBCAtt all ship one) it is returned
+    unchanged. Deterministic given (labels, val_frac, seed).
+
+    Exists as a standalone helper, rather than being folded into the loaders,
+    because the split reaches consumers by TWO independent routes that must
+    agree:
+
+      * the loaders in this module (Q1 / the no-backbone regime), and
+      * the cached CLIP feature .npz files, which embed.py wrote with
+        `split=data.split` baked in (Q2 / the backbone regime).
+
+    Changing only the loaders would leave every backbone script reading the
+    OLD split off disk -- CUB in particular would silently have no val bucket
+    at all, so a "lambda chosen on validation" claim would quietly fall back
+    to test. Applying this one helper at both entry points keeps a single
+    definition of the split and needs no re-embedding (CLIP extraction is
+    multi-hour for CelebA).
+
+    A class contributing fewer than `min_per_class` val instances is left
+    entirely in train rather than having its train presence thinned, so tiny
+    classes are never wiped out of training. If that leaves no val instances
+    at all, `split` is returned unchanged and the caller should fall back to
+    test-based selection (and say so).
+    """
+    split = np.asarray(split).copy()
+    if np.any(split == 1):
+        return split  # native val split already present
+    rng = np.random.default_rng(seed)
+    for cls in np.unique(labels):
+        idx = np.nonzero((labels == cls) & (split == 0))[0]
+        if len(idx) == 0:
+            continue
+        n_val = int(round(len(idx) * val_frac))
+        # Keep at least one train instance per class, and don't bother with a
+        # val slice too thin to measure anything.
+        n_val = min(n_val, max(0, len(idx) - 1))
+        if n_val < min_per_class:
+            continue
+        rng.shuffle(idx)
+        split[idx[:n_val]] = 1
+    return split
 
 
 def _one_hot_encode_columns(
@@ -248,114 +308,6 @@ def _one_hot_encode_columns(
         np.concatenate(concept_labels_cols, axis=1),
         attribute_names,
         attribute_groups,
-    )
-
-
-def load_zoo(
-    root: str | Path, train_frac: float = 0.8, seed: int = 0
-) -> Data:
-    """UCI Zoo (https://archive.ics.uci.edu/dataset/111/zoo): 101 animals, 7
-    classes, 16 attributes. 15 are genuinely boolean (kept as singleton
-    "groups" of size 1, i.e. free/independent concepts -- ccbm's oracle
-    treats ungrouped columns as an unconstrained box, which is the right
-    semantics for an independent binary attribute); `legs` is categorical
-    (values in {0,2,4,5,6,8}) and is one-hot encoded as a single 6-member
-    group. This is the paper's "multi-class + (mostly) binary attributes"
-    intermediate point between CelebA and CUB.
-
-    Expects root/zoo.data (comma-separated: name, 15 booleans, legs, tail,
-    domestic, catsize, type) as distributed in the UCI zip.
-    """
-    root = Path(root)
-    rows = [
-        line.split(",")
-        for line in (root / "zoo.data").read_text().splitlines()
-        if line.strip()
-    ]
-
-    bool_names = [
-        "hair",
-        "feathers",
-        "eggs",
-        "milk",
-        "airborne",
-        "aquatic",
-        "predator",
-        "toothed",
-        "backbone",
-        "breathes",
-        "venomous",
-        "fins",
-        "tail",
-        "domestic",
-        "catsize",
-    ]
-    # column indices in zoo.data (0=name, 1..15 as above except legs/tail order, 16=type)
-    col_idx = {
-        "hair": 1,
-        "feathers": 2,
-        "eggs": 3,
-        "milk": 4,
-        "airborne": 5,
-        "aquatic": 6,
-        "predator": 7,
-        "toothed": 8,
-        "backbone": 9,
-        "breathes": 10,
-        "venomous": 11,
-        "fins": 12,
-        "legs": 13,
-        "tail": 14,
-        "domestic": 15,
-        "catsize": 16,
-    }
-    type_idx = 17
-
-    class_names_by_id = {
-        1: "mammal",
-        2: "bird",
-        3: "reptile",
-        4: "fish",
-        5: "amphibian",
-        6: "insect",
-        7: "invertebrate",
-    }
-    labels = np.array([int(r[type_idx]) - 1 for r in rows], dtype=int)
-    class_names = [class_names_by_id[i + 1] for i in range(7)]
-
-    bool_blocks = [
-        np.array([[float(r[col_idx[name]])] for r in rows], dtype=np.float32)
-        for name in bool_names
-    ]
-    legs_col = [r[col_idx["legs"]] for r in rows]
-
-    concept_labels_cols = list(bool_blocks)
-    attribute_names = list(bool_names)
-    # Booleans are left OUT of attribute_groups (not wrapped in singleton
-    # groups): the oracle treats grouped columns as a one-hot simplex (must
-    # sum to 1), which is wrong for an independently-free binary attribute --
-    # only genuinely categorical columns (legs, below) belong in a group.
-    attribute_groups: list[np.ndarray] = []
-
-    legs_values = sorted(set(legs_col), key=int)
-    legs_block = np.zeros((len(rows), len(legs_values)), dtype=np.float32)
-    for i, v in enumerate(legs_col):
-        legs_block[i, legs_values.index(v)] = 1.0
-    offset = len(bool_names)
-    concept_labels_cols.append(legs_block)
-    attribute_names.extend(f"legs={v}" for v in legs_values)
-    attribute_groups.append(np.arange(offset, offset + len(legs_values)))
-
-    concept_labels = np.concatenate(concept_labels_cols, axis=1)
-    split = _stratified_split(labels, train_frac, seed)
-
-    return Data(
-        concept_labels=concept_labels,
-        labels=labels,
-        split=split,
-        class_names=class_names,
-        attribute_names=attribute_names,
-        attribute_groups=attribute_groups,
     )
 
 
@@ -389,7 +341,9 @@ def load_car_evaluation(
 
     class_names = ["unacc", "acc"]
     labels = np.array([0 if r[6] == "unacc" else 1 for r in rows], dtype=int)
-    split = _stratified_split(labels, train_frac, seed)
+    split = ensure_val_split(
+        _stratified_split(labels, train_frac, seed), labels, seed=seed
+    )
 
     return Data(
         concept_labels=concept_labels,
@@ -431,7 +385,9 @@ def load_mushroom(
 
     class_names = ["e", "p"]
     labels = np.array([0 if r[0] == "e" else 1 for r in rows], dtype=int)
-    split = _stratified_split(labels, train_frac, seed)
+    split = ensure_val_split(
+        _stratified_split(labels, train_frac, seed), labels, seed=seed
+    )
 
     return Data(
         concept_labels=concept_labels,
@@ -484,7 +440,9 @@ def load_nursery(
     class_names = sorted(set(r[8] for r in rows))
     cls_to_id = {c: i for i, c in enumerate(class_names)}
     labels = np.array([cls_to_id[r[8]] for r in rows], dtype=int)
-    split = _stratified_split(labels, train_frac, seed)
+    split = ensure_val_split(
+        _stratified_split(labels, train_frac, seed), labels, seed=seed
+    )
 
     return Data(
         concept_labels=concept_labels,
@@ -670,7 +628,6 @@ def load_derm7pt(root: str | Path) -> Data:
 DATASETS: dict[str, tuple[Callable[[str], Data], str]] = {
     "cub": (load_cub, "datasets/CUB_200_2011"),
     "celeba": (load_celeba, "datasets/CelebA"),
-    "zoo": (load_zoo, "datasets/zoo"),
     "car": (load_car_evaluation, "datasets/car_evaluation"),
     "mushroom": (load_mushroom, "datasets/mushroom"),
     "nursery": (load_nursery, "datasets/nursery"),

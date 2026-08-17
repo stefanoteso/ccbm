@@ -143,24 +143,40 @@ def load_probes(ds: DatasetConfig, Z_tr: np.ndarray, C_gt_tr: np.ndarray):
     return prob_probe, raw_probe
 
 
-def build_reprs(ds: DatasetConfig, prob_probe, raw_probe, Z_tr, Z_te):
-    """{repr: (C_tr, C_te, cert_groups, box)} for the three plain-linear
-    representations. `box=None` means ccbm.experiments' default [0,1] plus the
-    simplex on each group passed in cert_groups."""
-    k = raw_probe.k
+def repr_matrices(prob_probe, raw_probe, Z) -> dict[str, np.ndarray]:
+    """{repr: C} for one feature block. Split out of build_reprs so the lambda
+    calibrator can build the SAME three representations on the validation
+    split without duplicating (and risking drifting from) the definitions."""
+    raw = raw_probe.raw_activations(Z)
+    return {
+        "prob": prob_probe.logits(Z),
+        "logit": raw,
+        "relu": np.maximum(0.0, raw),
+    }
+
+
+def cert_geometry(ds: DatasetConfig, k: int) -> dict[str, tuple]:
+    """{repr: (cert_groups, box)}. `box=None` means ccbm.experiments' default
+    [0,1] plus the simplex on each group in cert_groups."""
     if ds.has_real_groups:
         loader, default_root = DATASETS[ds.key]
         real_groups = loader(default_root).attribute_groups
     else:
         real_groups = []
-    unbounded = (np.full(k, -np.inf), np.full(k, np.inf))
-    relu_box = (np.zeros(k), np.full(k, np.inf))
     return {
-        "prob": (prob_probe.logits(Z_tr), prob_probe.logits(Z_te), real_groups, None),
-        "logit": (raw_probe.raw_activations(Z_tr), raw_probe.raw_activations(Z_te), [], unbounded),
-        "relu": (np.maximum(0.0, raw_probe.raw_activations(Z_tr)),
-                 np.maximum(0.0, raw_probe.raw_activations(Z_te)), [], relu_box),
+        "prob": (real_groups, None),
+        "logit": ([], (np.full(k, -np.inf), np.full(k, np.inf))),
+        "relu": ([], (np.zeros(k), np.full(k, np.inf))),
     }
+
+
+def build_reprs(ds: DatasetConfig, prob_probe, raw_probe, Z_tr, Z_te):
+    """{repr: (C_tr, C_te, cert_groups, box)} for the three plain-linear
+    representations."""
+    tr = repr_matrices(prob_probe, raw_probe, Z_tr)
+    te = repr_matrices(prob_probe, raw_probe, Z_te)
+    geom = cert_geometry(ds, raw_probe.k)
+    return {r: (tr[r], te[r], *geom[r]) for r in tr}
 
 
 def _subtitle(fp: int, k_total: int, f1: float, n: int, lam) -> str:

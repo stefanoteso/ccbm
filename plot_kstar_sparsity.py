@@ -48,7 +48,6 @@ _DATASETS = [
     for name, key in [
         ("CelebA", "celeba"),
         ("CUB", "cub"),
-        ("Zoo", "zoo"),
         ("Car Evaluation", "car"),
         ("Mushroom", "mushroom"),
         ("Nursery", "nursery"),

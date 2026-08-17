@@ -69,6 +69,7 @@ from ccbm.cdf import (
     plot_cdf,
     sample_idx,
 )
+from ccbm.data import ensure_val_split
 from ccbm.features import DEFAULT_CLIP_MODEL
 from ccbm.model import label_f1
 
@@ -89,15 +90,19 @@ def scores_path(vocab: str, dataset: str = "cub") -> Path:
 
 
 def load_scores(vocab: str, dataset: str = "cub"):
-    """(C_tr, y_tr, C_te, y_te) from score_concepts.py's .npz. Same schema for
-    every vocabulary: scores (N, K) float32, labels, split."""
+    """(C_tr, y_tr, C_va, y_va, C_te, y_te) from score_concepts.py's .npz.
+    Same schema for every vocabulary: scores (N, K) float32, labels, split."""
     path = scores_path(vocab, dataset)
     with np.load(path, allow_pickle=True) as d:
         C = d["scores"].astype(np.float64)
         y = d["labels"].astype(int)
         split = d["split"]
-    tr, te = split == 0, split == 2
-    return C[tr], y[tr], C[te], y[te]
+    # score_concepts.py copied the split straight out of the feature .npz, so
+    # it predates ensure_val_split -- re-derive the val bucket here for the
+    # same reason ccbm.features.load_features does.
+    split = ensure_val_split(split, y)
+    tr, va, te = split == 0, split == 1, split == 2
+    return C[tr], y[tr], C[va], y[va], C[te], y[te]
 
 
 def run_vocab(vocab: str, refit: bool = False) -> None:
@@ -107,7 +112,7 @@ def run_vocab(vocab: str, refit: bool = False) -> None:
         print(f"  (skipping {vocab} -- {path} not present; run reproduce.sh Phase 1.5)",
               flush=True)
         return
-    C_tr, y_tr, C_te, y_te = load_scores(vocab)
+    C_tr, y_tr, _C_va, _y_va, C_te, y_te = load_scores(vocab)
     k = C_te.shape[1]
     idx = sample_idx(len(y_te))
     print(f"  {vocab}: k={k} train={len(y_tr)} test={len(y_te)} (CDF over {len(idx)}), "
