@@ -58,12 +58,10 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUME
 import numpy as np
 from sklearn.metrics import f1_score
 
-from ccbm.data import DATASETS
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
-from ccbm.model import fit_concept_probe
 from ccbm.cdf import DENSE_LAM, PENALTIES
-from kstar_cdf import _DATASETS
+from kstar_cdf import _DATASETS, cert_geometry, load_probes, repr_matrices
 
 _CSV_PATH = Path("results/prob_vs_logit.csv")
 _TEX_PATH = Path("results/prob_vs_logit.tex")
@@ -95,45 +93,26 @@ def run_dataset(ds, refit: bool = False) -> list[dict]:
     y_tr = feat["labels"][is_train].astype(int)
     Z_te, y_te = load_test_features_and_labels(feat)
 
-    with open(ds.model_dir / "_probe.pkl", "rb") as f:
-        prob_probe = pickle.load(f)
+    # Same probe loading/fitting and prob/logit definitions kstar_cdf.py (Q2)
+    # uses, via the same functions -- so this appendix table cannot silently
+    # drift from what Q2 actually certifies.
+    prob_probe, raw_probe = load_probes(ds, Z_tr, C_gt_tr)
+    M_tr, M_te = repr_matrices(prob_probe, raw_probe, Z_tr), repr_matrices(prob_probe, raw_probe, Z_te)
+    reprs = {"prob": (M_tr["prob"], M_te["prob"]), "logit": (M_tr["logit"], M_te["logit"])}
 
-    if ds.has_real_groups:
-        loader, default_root = DATASETS[ds.key]
-        real_groups = loader(default_root).attribute_groups
-        grouped_mask = np.zeros(C_gt_tr.shape[1], dtype=bool)
-        for g in real_groups:
-            grouped_mask[g] = True
-        ungrouped_idx = np.nonzero(~grouped_mask)[0]
+    real_groups, _box = cert_geometry(ds, raw_probe.k)["prob"]
+    grouped_mask = np.zeros(C_gt_tr.shape[1], dtype=bool)
+    for g in real_groups:
+        grouped_mask[g] = True
+    ungrouped_idx = np.nonzero(~grouped_mask)[0]
 
-        independent_probe_path = ds.model_dir / "_probe_independent.pkl"
-        if independent_probe_path.exists():
-            with open(independent_probe_path, "rb") as f:
-                logit_probe = pickle.load(f)
-        else:
-            print(f"  [{ds.key}] fitting independent (groups=[]) concept probe...")
-            logit_probe = fit_concept_probe(Z_tr, C_gt_tr, groups=[])
-            with open(independent_probe_path, "wb") as f:
-                pickle.dump(logit_probe, f)
-
-        reprs = {
-            "prob": (prob_probe.logits(Z_tr), prob_probe.logits(Z_te)),
-            "logit": (logit_probe.raw_activations(Z_tr), logit_probe.raw_activations(Z_te)),
-        }
-        # concept F1 is evaluated on PROBABILITIES (bounded [0,1]), not the
-        # unbounded raw_activations used for the inference-layer fit -- the
-        # independent probe's .logits() is elementwise sigmoid regardless of
-        # grouping, so this is directly comparable to prob_probe.logits().
-        concept_probs = {"prob": prob_probe.logits(Z_te), "logit": logit_probe.logits(Z_te)}
-    else:
-        # CelebA: no real attribute groups at all -- both reprs are the same
-        # independent-sigmoid probe, "logit" being its raw (unbounded) scores.
-        real_groups, ungrouped_idx = [], np.arange(C_gt_tr.shape[1])
-        reprs = {
-            "prob": (prob_probe.logits(Z_tr), prob_probe.logits(Z_te)),
-            "logit": (prob_probe.raw_activations(Z_tr), prob_probe.raw_activations(Z_te)),
-        }
-        concept_probs = {"prob": prob_probe.logits(Z_te), "logit": prob_probe.logits(Z_te)}
+    # concept F1 is evaluated on PROBABILITIES (bounded [0,1]), not the
+    # unbounded raw_activations used for the inference-layer fit -- .logits()
+    # is elementwise sigmoid regardless of grouping, so "logit" (raw_probe's
+    # own probabilities) is directly comparable to "prob". For CelebA,
+    # raw_probe IS prob_probe (see load_probes), so the two reduce to the
+    # identical evaluation by construction.
+    concept_probs = {"prob": prob_probe.logits(Z_te), "logit": raw_probe.logits(Z_te)}
 
     concept_f1 = {
         repr_name: float(f1_score(
