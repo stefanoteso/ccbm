@@ -397,22 +397,39 @@ run_sweep "--weak-vlm" "results/kstar_sweep_weak_vlm.csv"  # -> Table 4 (Q3)
 echo "### Phase 5: plots -> paper/figures/kstar_*.pdf ###"
 uv run python plot_kstar_sparsity.py
 
-# --- Phase 5.5: k*-CDF ablation plots (Prop 2's structure claim on the real backbone) --
-# One-off ablation (not one of the paper's main tables, but referenced by
-# fig:kstar-cdf): per-instance k*/grow-shrink CDFs over three concept
-# representations -- probabilities ([0,1], bounded), logits ((-inf,+inf)),
-# and ReLU activations ([0,+inf), the one-sided clip used by Selective CBM
-# and CBM-AUC) -- at each cached sparsity level. See kstar_cdf.py's module
-# docstring. Skipped per-dataset if that dataset's real-backbone probe isn't
-# present; any (repr, sparsity) cell whose lambda isn't calibrated yet is
-# skipped by kstar_cdf.py itself, the rest still get plotted.
-echo "### Phase 5.5: k*-CDF ablation plots -> plots/kstar_cdf_*.pdf ###"
-# NOTE: no outer "output already present" guard here, unlike the other phases.
-# kstar_cdf.py resumes per (repr, sparsity) cell on its own (skip-if-PDF-
-# exists, --refit to override), and an outer guard keyed on any single cell
-# would wrongly skip the whole dataset whenever a NEW cell is added -- which
-# is exactly what happened when the "relu" repr was introduced alongside the
-# already-present prob/logit ones.
+# --- Phase 5.4: CDF-plot lambda calibration ----------------------------------
+# One operating point per (regime, dataset, repr, penalty) cell: the sparsest
+# lambda keeping macro label F1 within 10% of that cell's dense fit. ~60 cells
+# across Q1-Q3, so they live in results/cdf_lambdas.json rather than being
+# hardcoded -- see calibrate_cdf_lambdas.py. DISTINCT from the lambdas in the
+# k*-sweep tables (Phase 4), which come from train.py's own anchor search.
+#
+# The cache is extended, never clobbered, and checkpointed after each regime,
+# so an interrupted run keeps what it finished. Fits are deterministic, so the
+# file regenerates identically on any machine -- which matters because
+# results/ is gitignored and does not travel with the repo. Delete the file to
+# force a full recalibration.
+echo "### Phase 5.4: CDF lambda calibration -> results/cdf_lambdas.json ###"
+if [ -z "$REFIT" ] && [ -f "results/cdf_lambdas.json" ]; then
+    echo "  results/cdf_lambdas.json already present, skipping (delete it or set REFIT to redo)"
+else
+    WORKERS="$WORKERS" $TASKSET uv run python calibrate_cdf_lambdas.py linear backbone vlm
+fi
+
+# --- Phase 5.5 (Q2): real-backbone k*-CDF plots ------------------------------
+# Per-instance k*/grow-shrink CDFs over four concept representations --
+# probabilities ([0,1] + simplex, bounded), logits ((-inf,+inf)), ReLU
+# activations ([0,+inf), the one-sided clip used by CBM-AUC and Selective
+# CBM's gate), and Selective CBM itself (learned gate, certified in pi-space)
+# -- crossed with dense/lasso/elastic-net/group-lasso. See kstar_cdf.py.
+#
+# NOTE: no outer "output already present" guard in any of the three CDF
+# phases, unlike the other phases here. Each script resumes per CELL on its
+# own (skip-if-PDF-exists, --refit to override), and an outer guard keyed on
+# any single cell would wrongly skip a whole dataset whenever a NEW cell is
+# added -- exactly what happened when the "relu" repr was introduced alongside
+# the already-present prob/logit ones.
+echo "### Phase 5.5 (Q2): real-backbone k*-CDF plots -> plots/kstar_cdf_*.pdf ###"
 run_kstar_cdf() {
     local dataset="$1"
     if [ ! -f "models/${dataset}_backbone/_probe.pkl" ]; then
@@ -425,6 +442,27 @@ run_kstar_cdf celeba
 run_kstar_cdf cub
 run_kstar_cdf derm7pt
 run_kstar_cdf wbcatt
+
+# --- Phase 5.45 (Q1): pure-linear k*-CDF plots on the UCI sets ---------------
+# No backbone and no representation axis: the inference layer is fit directly
+# on ground-truth binary concepts, so C* is the declared [0,1] box plus a
+# simplex per real one-hot attribute group. Isolates what training-time
+# sparsification alone buys with the bottleneck already bounded. Each script
+# skips a dataset whose raw data isn't present.
+echo "### Phase 5.45 (Q1): pure-linear k*-CDF plots -> plots/kstar_cdf_linear_*.pdf ###"
+WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf_linear.py $REFIT
+
+# --- Phase 5.65 (Q3): VLM-CBM k*-CDF plots on CUB ----------------------------
+# Three released vocabularies (LF-CBM, VLG-CBM, LaBo) x four penalties, with
+# activations left on the hypersphere as the original methods use them and
+# C* = [-1,1] for both k* and grow-shrink. Ordered cheapest-vocabulary-first
+# because cost grows superlinearly in the vocabulary size: measured ~2.4
+# min/cell at 206 concepts (LF-CBM) and ~14.6 min/cell at 424 (VLG-CBM), so
+# LaBo's 5711 concepts are far more expensive -- see kstar_cdf_vlm.py's
+# COMPUTE WARNING and the LABO_N_SAMPLE note there before running it.
+echo "### Phase 5.65 (Q3): VLM-CBM k*-CDF plots -> plots/kstar_cdf_vlm_*.pdf ###"
+WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf_vlm.py \
+    lfcbm_cub_filtered vlgcbm_cub_filtered labo_cub_filtered $REFIT
 
 # --- Phase 5.6: prob-vs-logit concept/label accuracy + train NLL (appendix) --
 # Does modeling concepts as bounded probabilities (grouped-softmax, or

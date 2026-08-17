@@ -60,7 +60,8 @@ from ccbm.data import DATASETS
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
 from ccbm.model import fit_concept_probe
-from kstar_cdf import _DATASETS, _DENSE
+from ccbm.cdf import DENSE_LAM, PENALTIES
+from kstar_cdf import _DATASETS
 
 _CSV_PATH = Path("results/prob_vs_logit.csv")
 _TEX_PATH = Path("results/prob_vs_logit.tex")
@@ -142,15 +143,15 @@ def run_dataset(ds, refit: bool = False) -> list[dict]:
 
     rows = []
     for repr_name, (C_tr, C_te) in reprs.items():
-        lam = _DENSE.lam_prob if repr_name == "prob" else _DENSE.lam_logit
-        cached_path = ds.model_dir / _DENSE.cached_name
+        lam = DENSE_LAM
+        cached_path = ds.model_dir / ds.cached_dense
         if repr_name == "prob" and cached_path.exists():
             with open(cached_path, "rb") as f:
                 model = pickle.load(f)
             W, b = model.W, model.b
         else:
             print(f"[{ds.key}/{repr_name}/dense] fitting (lam={lam})...")
-            W, b = _DENSE.fit_fn(C_tr, y_tr, lam)
+            W, b = PENALTIES["dense"](C_tr, y_tr, lam)
 
         y_hat_te = np.argmax(C_te @ W.T + b, axis=1)
         label_f1 = float(f1_score(y_te, y_hat_te, average="micro", zero_division=0))

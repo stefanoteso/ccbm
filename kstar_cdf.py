@@ -1,64 +1,53 @@
-"""CDF of per-instance heuristic k*, plus grow-shrink's own (best-of-3-seed)
-weak-CAXp size under the same box, comparing two concept-representation
-endpoints on each real-backbone dataset:
+"""Q2: k*/grow-shrink CDF plots on the real CLIP-backbone datasets.
 
-  * "logit"/independent -- ignore the dataset's one-hot attribute categories
-    entirely: an independently-fit concept probe (groups=[], one sigmoid per
-    concept), its raw pre-sigmoid affine scores (unbounded), certified with
-    no simplex constraint (groups=[] in minimal_k_star, unbounded box) --
-    the fully unstructured endpoint.
-  * "prob"/categorical -- the current default everywhere else in this repo:
-    the cached probe (fit WITH the real one-hot groups, softmax within
-    each), [0, 1]-bounded probabilities, certified with the real simplex
-    groups -- the fully structured endpoint.
+Four concept representations x four sparsification strategies per dataset.
 
-CelebA is the one exception: it has no attribute categories at all (fully
-ungrouped by construction, not just by choice of probe), so its "prob" and
-"logit" reprs both use groups=[] and it needs no independent-probe refit --
-raw_activations() is already available straight off the single cached probe.
+Representations differ ONLY in what the adversary's admissible set C* is, and
+that is the whole point -- Prop 1 needs an unbounded coordinate:
 
-Sparsity is a separate, orthogonal axis. For CelebA: {dense, lasso} --
-group-lasso on singleton groups is identical to lasso, so it's omitted. For
-CUB/Derm7pt/WBCAtt: {dense, lasso, group-lasso}, included side by side
-deliberately, to isolate what actually matters for Prop 2 (prop:impossible)'s
-exact-zero condition: it's not "training-time sparsification" in general,
-it's zeroing a concept's weight for EVERY class simultaneously. Plain
-per-class lasso can leave a concept's weight nonzero for even one rival
-class and already fail the condition (the "landmine effect", MESSAGE.md).
-ccbm.group_lasso's "group" lasso groups each concept's weight *across
-classes* (one column of W) specifically to avoid this -- note this is a
-DIFFERENT notion of "group" than the one-hot attribute groups above (those
-gate the box/simplex-constraint axis instead); the two are unrelated and
-group-lasso applies identically regardless of attribute-group structure.
+  * "prob"   -- the cached probe: sigmoid probabilities for standalone
+                attributes, softmax within each real one-hot attribute group.
+                C* = [0,1]^k intersected with a simplex per group. BOUNDED,
+                and the bound is declared by the architecture.
+  * "logit"  -- an independently-fit probe (groups=[], one sigmoid per
+                concept), its raw pre-sigmoid affine scores, certified with no
+                simplex and C* = R^k. UNBOUNDED: Prop 1 applies.
+  * "relu"   -- max(0, logit): the one-sided clip used by CBM-AUC's
+                conceptizer and (via its gate) Selective CBM. C* = [0,+inf)^k.
+                ReLU is coordinatewise monotone so the image of a box is a
+                box, and no oracle change is needed. Sits strictly between the
+                two endpoints: it escapes Prop 1's total-collapse conclusion
+                (the adversary loses leverage wherever the sign of
+                w_yhat,j - w_y',j cooperates) while still admitting no compact
+                explanations.
+  * "selective" -- Selective CBM (Schrodi et al. 2025), ReLU-selector variant:
+                pi(c) = max(0, c - o) with o trainable, fit jointly with W
+                under elastic net on both W and pi's output, plus concept
+                dropout. See ccbm.selective. Certified in pi-space over the
+                gate-transformed box, which is exact because pi is
+                coordinatewise monotone. One cell per dataset rather than a
+                full penalty sweep: Selective CBM is a MODEL that already
+                bundles its own elastic-net penalties, not a fourth penalty to
+                cross with the others.
 
-For each dataset, each "prob" config reuses its cached models/*_backbone/
-*.pkl (dense.pkl, lasso_lam*.pkl, grouplasso_lam*.pkl); each "logit" config
-needs its OWN lasso/group-lasso lambda, not the "prob" one reused as-is:
-raw pre-sigmoid affine scores have a much larger scale than [0, 1]-bounded
-probabilities, so the same absolute lambda that sparsifies "prob" leaves
-"logit" completely dense or vice versa. CUB's _LASSO_LAM_LOGIT/
-_GLASSO_LAM_LOGIT were found by an exponential scan + bisection (max_iter=
-200 per probe) targeting a footprint in the same ballpark as the matching
-"prob" config, then refit once at higher max_iter. Derm7pt/WBCAtt's logit
-lasso/glasso lambdas were found the same way but scanned+bisected directly
-at max_iter=5000 (their probes are cheap enough -- under 2 minutes total
-for all 4 -- that there was no need for CUB's cheap-then-refit two-stage
-approach, which for CUB itself meant the footprint could still drift on
-the final higher-max_iter refit; going straight to max_iter=5000 here
-avoids that drift). CelebA's "logit" lasso used to reuse the exact same
-numeric lambda as "prob" despite an ~11x scale mismatch (raw_activations
-std ~3.65 vs. logits std ~0.32); now calibrated the same way, targeting
-the prob-side footprint (9/39) -- CelebA's much larger training set makes
-each fit far slower than Derm7pt/WBCAtt's despite the low dimensionality
-(the full scan+bisect took ~27 minutes for this one lambda).
+CelebA is the exception on both axes: it has no attribute categories at all,
+so its "prob" is plain independent sigmoids (no simplex), and group lasso is
+omitted because with a 2-class target and singleton groups it is redundant
+with plain lasso (the same reasoning as train.py's _pick_lam need_glasso).
 
-Each (dataset, repr, sparsity) config is skipped if its output PDF already
-exists, so an interrupted run resumes for free -- pass --refit to force
-recomputation instead (e.g. after changing _N_SAMPLE or a lambda).
+Lambdas come from results/cdf_lambdas.json (calibrate_cdf_lambdas.py), NOT
+from this file -- see ccbm.cdf. A cell whose lambda is missing is skipped with
+a message. Each (repr, penalty) cell is calibrated independently, so
+footprints DIFFER across cells; the achieved footprint is stamped on every
+plot so a reader can confirm a cross-representation gap is not merely a
+sparsity gap.
+
+Each cell is skipped if its output PDF already exists, so an interrupted run
+resumes for free -- pass --refit to force recomputation.
 
 Usage:
-    uv run python kstar_cdf.py [dataset ...] [--refit]  # default: all datasets, no refit
-    WORKERS=64 uv run python kstar_cdf.py cub            # use 64 cores instead of the default 10
+    uv run python kstar_cdf.py [dataset ...] [--refit]
+    WORKERS=64 uv run python kstar_cdf.py cub
 """
 
 from __future__ import annotations
@@ -70,51 +59,33 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUME
 
 import pickle
 import sys
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import matplotlib
 import numpy as np
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-
+from ccbm.cdf import (
+    DENSE_LAM,
+    OUT_DIR,
+    PENALTIES,
+    footprint,
+    lam_key,
+    load_lambda_cache,
+    per_instance_kstar,
+    plot_cdf,
+    sample_idx,
+)
 from ccbm.data import DATASETS
-from ccbm.experiments import grow_shrink_best_seed, load_test_features_and_labels, minimal_k_star
+from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
-from ccbm.group_lasso import fit_group_lasso_layer, fit_lasso_layer
-from ccbm.model import fit_concept_probe, fit_inference_layer
+from ccbm.model import fit_concept_probe, label_f1
+from ccbm.selective import fit_selective_layer, gate, gate_box
 
-_OUT_DIR = Path("plots")
-_N_SAMPLE = 1000
-_SEED = 0
-_WORKERS = int(os.environ.get("WORKERS", "10"))
+REGIME = "backbone"
 
-_SERIES = [
-    ("activation", "TopK-Act ($k^\\star$)", "o", "#1b9e77"),
-    ("weight", "TopK-Wei ($k^\\star$)", "s", "#d95f02"),
-    ("product", "TopK-Prod ($k^\\star$)", "^", "#7570b3"),
-    ("gs", "grow-shrink", "D", "#e7298a"),
-]
-
-_GROW_SHRINK_SEEDS = ("weight", "activation", "product")
-
-
-@dataclass(frozen=True)
-class SparsityConfig:
-    name: str  # "dense" / "lasso" / "glasso" / "enet"
-    lam_prob: float
-    lam_logit: float | None  # None => not yet calibrated, skip that (repr, sparsity) cell
-    fit_fn: callable
-    cached_name: str  # filename under models/{dataset}_backbone/, prob-lambda only
-    # ReLU activations have their own scale (a one-sided clip of the logits:
-    # same positive part, negatives collapsed to 0), so they need their own
-    # lambda rather than reusing either the prob- or the logit-side value.
-    lam_relu: float | None = None
-
-    def lam_for(self, repr_name: str) -> float | None:
-        return {"prob": self.lam_prob, "logit": self.lam_logit, "relu": self.lam_relu}[repr_name]
+_ALL_PENALTIES = ("dense", "lasso", "glasso", "enet")
+# CelebA: group lasso collapses to lasso (2-class target, no attribute groups).
+_NO_GLASSO = ("dense", "lasso", "enet")
 
 
 @dataclass(frozen=True)
@@ -123,136 +94,82 @@ class DatasetConfig:
     display: str
     model_dir: Path
     has_real_groups: bool  # False only for CelebA: no attribute categories at all
-    sparsity_configs: list[SparsityConfig] = field(default_factory=list)
-
-
-_DENSE = SparsityConfig(
-    "dense", 1.0, 1.0, lambda C, y, lam: fit_inference_layer(C, y, sparse=False, lam=lam), "dense.pkl",
-    lam_relu=1.0,  # dense needs no calibration: lam is a fixed weak L2, same for every repr
-)
-
-
-def _lasso(lam_prob: float, lam_logit: float | None) -> SparsityConfig:
-    return SparsityConfig(
-        "lasso", lam_prob, lam_logit,
-        lambda C, y, lam: fit_lasso_layer(C, y, lam, max_iter=5000),
-        f"lasso_lam{lam_prob}.pkl",
-    )
-
-
-def _glasso(lam_prob: float, lam_logit: float | None) -> SparsityConfig:
-    return SparsityConfig(
-        "glasso", lam_prob, lam_logit,
-        lambda C, y, lam: fit_group_lasso_layer(C, y, lam, max_iter=5000),
-        f"grouplasso_lam{lam_prob}.pkl",
-    )
+    penalties: tuple[str, ...] = field(default=_ALL_PENALTIES)
+    # Filename of the cached prob-side model per penalty, when one exists from
+    # train.py. Only "dense" is reliably present for every dataset; sparse
+    # cached models were fit at train.py's own lambdas, which are NOT the
+    # CDF lambdas, so they are deliberately not reused here.
+    cached_dense: str = "dense.pkl"
 
 
 _DATASETS = {
-    "celeba": DatasetConfig(
-        key="celeba",
-        display="CelebA",
-        model_dir=Path("models/celeba_backbone"),
-        has_real_groups=False,
-        sparsity_configs=[
-            _DENSE,
-            # logit lambda: scan+bisect at max_iter=5000, targeting the prob-side footprint (9/39)
-            _lasso(0.002940406693291855, 0.005303300858899107),
-        ],
-    ),
-    "cub": DatasetConfig(
-        key="cub",
-        display="CUB",
-        model_dir=Path("models/cub_backbone"),
-        has_real_groups=True,
-        sparsity_configs=[
-            _DENSE,
-            _lasso(0.0011909879675212087, 0.019874006354675084),
-            _glasso(0.008141350736257637, 0.12010878699419453),
-        ],
-    ),
-    "derm7pt": DatasetConfig(
-        key="derm7pt",
-        display="Derm7pt",
-        model_dir=Path("models/derm7pt_backbone"),
-        has_real_groups=True,
-        sparsity_configs=[
-            _DENSE,
-            # logit lambdas: scan+bisect at max_iter=5000, targeting the prob-side footprint (8/28, 6/28)
-            _lasso(0.0029051787539991444, 0.02),
-            _glasso(0.005061147485100567, 0.02),
-        ],
-    ),
-    "wbcatt": DatasetConfig(
-        key="wbcatt",
-        display="WBCAtt",
-        model_dir=Path("models/wbcatt_backbone"),
-        has_real_groups=True,
-        sparsity_configs=[
-            _DENSE,
-            # logit lambdas: scan+bisect at max_iter=5000, targeting the prob-side footprint (13/31, 12/31)
-            _lasso(0.004455566907866325, 0.02),
-            _glasso(0.0065609999999999965, 0.008408964152537146),
-        ],
-    ),
+    "celeba": DatasetConfig("celeba", "CelebA", Path("models/celeba_backbone"),
+                            has_real_groups=False, penalties=_NO_GLASSO),
+    "cub": DatasetConfig("cub", "CUB", Path("models/cub_backbone"), has_real_groups=True),
+    "derm7pt": DatasetConfig("derm7pt", "Derm7pt", Path("models/derm7pt_backbone"),
+                             has_real_groups=True),
+    "wbcatt": DatasetConfig("wbcatt", "WBCAtt", Path("models/wbcatt_backbone"),
+                            has_real_groups=True),
+}
+
+_REPR_TITLES = {
+    "prob": "concepts as probabilities",
+    "logit": "concepts as logits",
+    "relu": "concepts as ReLU activations",
+    "selective": "Selective CBM (ReLU gate)",
 }
 
 
-def _process_chunk(W, b, groups, box, C_chunk, y_chunk):
-    out = []
-    for c, y in zip(C_chunk, y_chunk):
-        y = int(y)
-        row = minimal_k_star(W, b, y, c, groups=groups, box=box)
-        gs_size, _ = grow_shrink_best_seed(
-            W, b, y, c, groups=groups, seed_names=_GROW_SHRINK_SEEDS, box=box
-        )
-        row["gs"] = gs_size
-        out.append(row)
-    return out
+def load_probes(ds: DatasetConfig, Z_tr: np.ndarray, C_gt_tr: np.ndarray):
+    """(prob_probe, raw_probe). For datasets with real attribute groups the
+    unbounded representations use a SEPARATE independently-fit probe
+    (groups=[]) so that "logit" really is the fully unstructured endpoint
+    rather than the grouped probe's per-class decision scores. CelebA has no
+    groups at all, so one probe serves both."""
+    with open(ds.model_dir / "_probe.pkl", "rb") as f:
+        prob_probe = pickle.load(f)
+    if not ds.has_real_groups:
+        return prob_probe, prob_probe
+    path = ds.model_dir / "_probe_independent.pkl"
+    if path.exists():
+        print(f"  loading cached independent (groups=[]) probe from {path}", flush=True)
+        with open(path, "rb") as f:
+            return prob_probe, pickle.load(f)
+    print("  fitting independent (groups=[]) concept probe for the unbounded variants...",
+          flush=True)
+    raw_probe = fit_concept_probe(Z_tr, C_gt_tr, groups=[])
+    with open(path, "wb") as f:
+        pickle.dump(raw_probe, f)
+    return prob_probe, raw_probe
 
 
-def _per_instance_kstar(W, b, C, y, groups, box) -> dict[str, np.ndarray]:
-    chunks = [c for c in np.array_split(np.arange(len(y)), _WORKERS) if len(c)]
-    results: list[dict | None] = [None] * len(y)
-    with ProcessPoolExecutor(max_workers=_WORKERS) as ex:
-        futs = {
-            ex.submit(_process_chunk, W, b, groups, box, C[chunk], y[chunk]): chunk
-            for chunk in chunks
-        }
-        for fut in as_completed(futs):
-            chunk = futs[fut]
-            for local_i, row in zip(chunk, fut.result()):
-                results[local_i] = row
+def build_reprs(ds: DatasetConfig, prob_probe, raw_probe, Z_tr, Z_te):
+    """{repr: (C_tr, C_te, cert_groups, box)} for the three plain-linear
+    representations. `box=None` means ccbm.experiments' default [0,1] plus the
+    simplex on each group passed in cert_groups."""
+    k = raw_probe.k
+    if ds.has_real_groups:
+        loader, default_root = DATASETS[ds.key]
+        real_groups = loader(default_root).attribute_groups
+    else:
+        real_groups = []
+    unbounded = (np.full(k, -np.inf), np.full(k, np.inf))
+    relu_box = (np.zeros(k), np.full(k, np.inf))
     return {
-        key: np.array([r[key] for r in results])
-        for key in ("activation", "weight", "product", "gs")
+        "prob": (prob_probe.logits(Z_tr), prob_probe.logits(Z_te), real_groups, None),
+        "logit": (raw_probe.raw_activations(Z_tr), raw_probe.raw_activations(Z_te), [], unbounded),
+        "relu": (np.maximum(0.0, raw_probe.raw_activations(Z_tr)),
+                 np.maximum(0.0, raw_probe.raw_activations(Z_te)), [], relu_box),
     }
 
 
-def _plot_cdf(kstars: dict[str, np.ndarray], k_total: int, title: str, out_path: Path) -> None:
-    fig, ax = plt.subplots(figsize=(4.5, 3.2))
-    ks = np.arange(0, k_total + 1)
-    for key, label, marker, color in _SERIES:
-        arr = kstars[key]
-        cdf = np.array([np.mean(arr <= k) for k in ks])
-        ax.plot(
-            ks, cdf, marker=marker, color=color, label=label, linewidth=1.5,
-            markersize=3, markevery=max(1, k_total // 20),
-        )
-    ax.set_xlabel("k")
-    ax.set_ylabel("fraction of instances with $k^\\star \\leq k$")
-    ax.set_ylim(-0.02, 1.02)
-    ax.set_title(title)
-    ax.legend(fontsize=8, loc="lower right")
-    ax.grid(True, alpha=0.3)
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path)
-    plt.close(fig)
-    print(f"  wrote {out_path}")
+def _subtitle(fp: int, k_total: int, f1: float, n: int, lam) -> str:
+    lam_s = "-" if lam is None else (f"{lam:.4g}" if isinstance(lam, float) else str(lam))
+    return f"footprint {fp}/{k_total}  macro-F1 {f1:.3f}  n={n}  $\\lambda$={lam_s}"
 
 
 def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
+    cache = load_lambda_cache()
     feat = load_features(feature_path(ds.key))
     is_train = feat["split"] == 0
     Z_tr = feat["features"][is_train]
@@ -260,93 +177,90 @@ def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
     y_tr = feat["labels"][is_train].astype(int)
     Z_te, y_te = load_test_features_and_labels(feat)
 
-    with open(ds.model_dir / "_probe.pkl", "rb") as f:
-        prob_probe = pickle.load(f)
-
-    if ds.has_real_groups:
-        loader, default_root = DATASETS[ds.key]
-        real_groups = loader(default_root).attribute_groups
-
-        independent_probe_path = ds.model_dir / "_probe_independent.pkl"
-        if independent_probe_path.exists():
-            print(f"  loading cached independent (groups=[]) probe from {independent_probe_path}")
-            with open(independent_probe_path, "rb") as f:
-                logit_probe = pickle.load(f)
-        else:
-            print("  fitting independent (groups=[]) concept probe for the logit variant...")
-            logit_probe = fit_concept_probe(Z_tr, C_gt_tr, groups=[])
-            with open(independent_probe_path, "wb") as f:
-                pickle.dump(logit_probe, f)
-
-        reprs = {
-            "prob": (prob_probe.logits(Z_tr), prob_probe.logits(Z_te), real_groups, None),
-            "logit": (
-                logit_probe.raw_activations(Z_tr), logit_probe.raw_activations(Z_te), [],
-                (np.full(logit_probe.k, -np.inf), np.full(logit_probe.k, np.inf)),
-            ),
-            "relu": (
-                np.maximum(0.0, logit_probe.raw_activations(Z_tr)),
-                np.maximum(0.0, logit_probe.raw_activations(Z_te)), [],
-                (np.zeros(logit_probe.k), np.full(logit_probe.k, np.inf)),
-            ),
-        }
-        repr_titles = {
-            "prob": "concepts as probabilities (one-hot)",
-            "logit": "concepts as logits (independent)",
-            "relu": "concepts as ReLU activations (independent)",
-        }
-    else:
-        reprs = {
-            "prob": (prob_probe.logits(Z_tr), prob_probe.logits(Z_te), [], None),
-            "logit": (
-                prob_probe.raw_activations(Z_tr), prob_probe.raw_activations(Z_te), [],
-                (np.full(prob_probe.k, -np.inf), np.full(prob_probe.k, np.inf)),
-            ),
-            "relu": (
-                np.maximum(0.0, prob_probe.raw_activations(Z_tr)),
-                np.maximum(0.0, prob_probe.raw_activations(Z_te)), [],
-                (np.zeros(prob_probe.k), np.full(prob_probe.k, np.inf)),
-            ),
-        }
-        repr_titles = {
-            "prob": "concepts as probabilities",
-            "logit": "concepts as logits",
-            "relu": "concepts as ReLU activations",
-        }
-
-    rng = np.random.default_rng(_SEED)
-    idx = rng.choice(len(y_te), size=min(_N_SAMPLE, len(y_te)), replace=False)
+    prob_probe, raw_probe = load_probes(ds, Z_tr, C_gt_tr)
+    reprs = build_reprs(ds, prob_probe, raw_probe, Z_tr, Z_te)
+    idx = sample_idx(len(y_te))
 
     for repr_name, (C_tr, C_te, cert_groups, box) in reprs.items():
-        for cfg in ds.sparsity_configs:
-            lam = cfg.lam_for(repr_name)
-            if lam is None:
-                print(f"[{ds.key}/{repr_name}/{cfg.name}] {repr_name} lambda not yet calibrated "
-                      f"(needs scan+bisect); skipping. Other cells are unaffected.")
-                continue
-
-            out_path = _OUT_DIR / f"kstar_cdf_{ds.key}_{repr_name}_{cfg.name}.pdf"
+        for penalty in ds.penalties:
+            out_path = OUT_DIR / f"kstar_cdf_{ds.key}_{repr_name}_{penalty}.pdf"
             if out_path.exists() and not refit:
-                print(f"[{ds.key}/{repr_name}/{cfg.name}] {out_path} already present, skipping "
-                      f"(pass --refit to recompute)")
+                print(f"[{ds.key}/{repr_name}/{penalty}] {out_path} present, skipping "
+                      f"(--refit to recompute)", flush=True)
                 continue
 
-            cached_path = ds.model_dir / cfg.cached_name
-            if repr_name == "prob" and cached_path.exists():
-                print(f"[{ds.key}/{repr_name}/{cfg.name}] loading cached {cached_path}")
-                with open(cached_path, "rb") as f:
+            if penalty == "dense":
+                lam = DENSE_LAM
+            else:
+                entry = cache.get(lam_key(REGIME, ds.key, repr_name, penalty))
+                if entry is None:
+                    print(f"[{ds.key}/{repr_name}/{penalty}] no lambda in "
+                          f"results/cdf_lambdas.json -- run calibrate_cdf_lambdas.py; "
+                          f"skipping this cell", flush=True)
+                    continue
+                lam = entry["lam"]
+
+            cached = ds.model_dir / ds.cached_dense
+            if repr_name == "prob" and penalty == "dense" and cached.exists():
+                print(f"[{ds.key}/{repr_name}/{penalty}] loading cached {cached}", flush=True)
+                with open(cached, "rb") as f:
                     model = pickle.load(f)
                 W, b = model.W, model.b
             else:
-                print(f"[{ds.key}/{repr_name}/{cfg.name}] fitting fresh (lam={lam})...")
-                W, b = cfg.fit_fn(C_tr, y_tr, lam)
+                print(f"[{ds.key}/{repr_name}/{penalty}] fitting (lam={lam:.6g})...", flush=True)
+                W, b = PENALTIES[penalty](C_tr, y_tr, lam)
 
             y_hat = np.argmax(C_te @ W.T + b, axis=1)
-            print(f"[{ds.key}/{repr_name}/{cfg.name}] computing per-instance k* on {len(idx)} instances...")
-            kstars = _per_instance_kstar(W, b, C_te[idx], y_hat[idx], cert_groups, box)
+            f1 = label_f1(y_te, y_hat)
+            print(f"[{ds.key}/{repr_name}/{penalty}] footprint={footprint(W)}/{C_te.shape[1]} "
+                  f"macro-F1={f1:.4f}; computing k* on {len(idx)} instances...", flush=True)
+            kstars = per_instance_kstar(W, b, C_te[idx], y_hat[idx], cert_groups, box)
+            plot_cdf(kstars, k_total=C_te.shape[1],
+                     title=f"{ds.display}, {_REPR_TITLES[repr_name]} ({penalty})",
+                     out_path=out_path,
+                     subtitle=_subtitle(footprint(W), C_te.shape[1], f1, len(idx), lam))
 
-            title = f"{ds.display}, {repr_titles[repr_name]} ({cfg.name})"
-            _plot_cdf(kstars, k_total=C_te.shape[1], title=title, out_path=out_path)
+    _run_selective(ds, raw_probe, Z_tr, y_tr, Z_te, y_te, idx, cache, refit)
+
+
+def _run_selective(ds, raw_probe, Z_tr, y_tr, Z_te, y_te, idx, cache, refit) -> None:
+    """One cell per dataset. Applied to the RAW (unbounded) activations,
+    matching the paper, where the gate sits on frozen similarity scores.
+    Certified in pi-space: exact, because pi is coordinatewise monotone (see
+    ccbm.selective.gate_box)."""
+    out_path = OUT_DIR / f"kstar_cdf_{ds.key}_selective_enet.pdf"
+    if out_path.exists() and not refit:
+        print(f"[{ds.key}/selective/enet] {out_path} present, skipping "
+              f"(--refit to recompute)", flush=True)
+        return
+    entry = cache.get(lam_key(REGIME, ds.key, "selective", "enet"))
+    if entry is None:
+        print(f"[{ds.key}/selective/enet] no lambda in results/cdf_lambdas.json "
+              f"-- run calibrate_cdf_lambdas.py; skipping", flush=True)
+        return
+    lam_w, lam_pi = entry["lam"], entry["lam_pi"]
+
+    C_tr = raw_probe.raw_activations(Z_tr)
+    C_te = raw_probe.raw_activations(Z_te)
+    k = C_te.shape[1]
+    print(f"[{ds.key}/selective/enet] fitting jointly (lam_w={lam_w:.6g}, "
+          f"lam_pi={lam_pi:.6g})...", flush=True)
+    res = fit_selective_layer(C_tr, y_tr, lam_w=lam_w, lam_pi=lam_pi)
+
+    P_te = gate(C_te, res.o)
+    y_hat = np.argmax(P_te @ res.W.T + res.b, axis=1)
+    f1 = label_f1(y_te, y_hat)
+    # The c-space adversary is unbounded; pushing that through the gate gives
+    # [0, +inf) per concept -- exact, since pi maps a box onto a box.
+    box = gate_box((np.full(k, -np.inf), np.full(k, np.inf)), res.o)
+    print(f"[{ds.key}/selective/enet] footprint={footprint(res.W)}/{k} macro-F1={f1:.4f} "
+          f"active_frac={float((C_te > res.o).mean()):.3f}; computing k* on "
+          f"{len(idx)} instances...", flush=True)
+    kstars = per_instance_kstar(res.W, res.b, P_te[idx], y_hat[idx], [], box)
+    plot_cdf(kstars, k_total=k,
+             title=f"{ds.display}, {_REPR_TITLES['selective']} (enet)",
+             out_path=out_path,
+             subtitle=_subtitle(footprint(res.W), k, f1, len(idx), lam_w))
 
 
 def main() -> None:
@@ -356,7 +270,7 @@ def main() -> None:
     for key in requested:
         if key not in _DATASETS:
             raise SystemExit(f"unknown dataset {key!r}; choices: {list(_DATASETS)}")
-        print(f"=== {key} ===")
+        print(f"=== {key} ===", flush=True)
         run_dataset(_DATASETS[key], refit=refit)
 
 
