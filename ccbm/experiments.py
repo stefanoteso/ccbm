@@ -60,6 +60,26 @@ def minimal_heuristic_k(
     return lo
 
 
+def _default_box(k_dim: int, box: tuple[np.ndarray, np.ndarray] | None):
+    """(l, u), defaulting to [0, 1] per concept when `box` is None.
+
+    [0, 1] per concept, not +-inf: every concept -- grouped (softmax) or
+    ungrouped (sigmoid) -- is a probability by construction (ccbm.model.
+    ConceptProbe), so "universal" (no assumption about the input
+    distribution) should still respect the representation's own admissible
+    range, the same way oracle()'s group handling already clamps grouped
+    members to the simplex regardless of what box is passed in. Grouped
+    concepts are unaffected either way (that clamp already forces [0, 1]);
+    this only changes ungrouped concepts, which previously got a literal
+    +-inf box despite being sigmoid-bounded. Shared by minimal_k_star and
+    grow_shrink_best_seed, which MUST be given the same box to be
+    comparable (they are reported side by side, k* vs grow-shrink, for the
+    same instance)."""
+    if box is None:
+        return np.full(k_dim, 0.0), np.full(k_dim, 1.0)
+    return box
+
+
 def minimal_k_star(
     W: np.ndarray,
     b: np.ndarray,
@@ -79,19 +99,7 @@ def minimal_k_star(
     Defaults to [0, 1] per concept (see rationale below), matching every
     existing caller."""
     k_dim = c.shape[0]
-    # [0, 1] per concept, not +-inf: every concept -- grouped (softmax) or
-    # ungrouped (sigmoid) -- is a probability by construction (ccbm.model.
-    # ConceptProbe), so "universal" (no assumption about the input
-    # distribution) should still respect the representation's own admissible
-    # range, the same way oracle()'s group handling already clamps grouped
-    # members to the simplex regardless of what box is passed in. Grouped
-    # concepts are unaffected either way (that clamp already forces [0, 1]);
-    # this only changes ungrouped concepts, which previously got a literal
-    # +-inf box despite being sigmoid-bounded.
-    if box is None:
-        l_box, u_box = np.full(k_dim, 0.0), np.full(k_dim, 1.0)
-    else:
-        l_box, u_box = box
+    l_box, u_box = _default_box(k_dim, box)
     return {
         "activation": minimal_heuristic_k(
             lambda k: topk_activation(c, k), W, b, y, c, l_box, u_box, groups, k_dim
@@ -139,19 +147,7 @@ def grow_shrink_best_seed(
     admissible range and report bounded-box sizes as if they were unbounded
     ones."""
     k_dim = c.shape[0]
-    # [0, 1] per concept, not +-inf: every concept -- grouped (softmax) or
-    # ungrouped (sigmoid) -- is a probability by construction (ccbm.model.
-    # ConceptProbe), so "universal" (no assumption about the input
-    # distribution) should still respect the representation's own admissible
-    # range, the same way oracle()'s group handling already clamps grouped
-    # members to the simplex regardless of what box is passed in. Grouped
-    # concepts are unaffected either way (that clamp already forces [0, 1]);
-    # this only changes ungrouped concepts, which previously got a literal
-    # +-inf box despite being sigmoid-bounded.
-    if box is None:
-        l_box, u_box = np.full(k_dim, 0.0), np.full(k_dim, 1.0)
-    else:
-        l_box, u_box = box
+    l_box, u_box = _default_box(k_dim, box)
     all_seeds = {
         "index": list(range(k_dim)),
         "weight": list(np.argsort(-np.abs(W[y]))),
