@@ -168,8 +168,8 @@ def test_lambda_cache_keys_cannot_collide_across_regimes():
     import kstar_cdf_vlm as q3
 
     keys = []
-    for key in q1._DISPLAY:
-        for p in q1.PENALTY_LIST:
+    for key, ds in q1._DATASETS.items():
+        for p in ds.penalties:
             keys.append(lam_key(q1.REGIME, key, q1.REPR, p))
     for key, ds in q2._DATASETS.items():
         for r in ("prob", "logit", "relu", "selective"):

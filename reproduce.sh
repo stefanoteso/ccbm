@@ -441,12 +441,16 @@ run_kstar_cdf cub
 run_kstar_cdf derm7pt
 run_kstar_cdf wbcatt
 
-# --- Phase 5.45 (Q1): pure-linear k*-CDF plots on the UCI sets ---------------
+# --- Phase 5.45 (Q1): pure-linear k*-CDF plots (control for Q2) -------------
 # No backbone and no representation axis: the inference layer is fit directly
-# on ground-truth binary concepts, so C* is the declared [0,1] box plus a
-# simplex per real one-hot attribute group. Isolates what training-time
-# sparsification alone buys with the bottleneck already bounded. Each script
-# skips a dataset whose raw data isn't present.
+# on ground-truth binary concepts (both the UCI sets AND the no-backbone
+# variant of CUB/CelebA/Derm7pt/WBCAtt -- the same data as
+# results/<dataset>_no_backbone.csv, Phase 2 above), so C* is the declared
+# [0,1] box plus a simplex per real one-hot attribute group. This is the
+# CONTROL for Phase 5.5's Q2: it establishes that compact AXps exist at all
+# once the representation is bounded and declared, before Q2 shows what
+# happens when that's taken away. Each script skips a dataset whose raw data
+# isn't present.
 echo "### Phase 5.45 (Q1): pure-linear k*-CDF plots -> plots/kstar_cdf_linear_*.pdf ###"
 WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf_linear.py $REFIT
 

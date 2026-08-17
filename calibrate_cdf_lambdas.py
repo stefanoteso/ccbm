@@ -252,7 +252,7 @@ def calibrate_selective(C_tr, y_tr, C_sel, y_sel, dense_f1, dense_micro, tag) ->
 
 # --- per-regime drivers -------------------------------------------------------
 def run_linear(cache: dict) -> None:
-    for key in q1._DISPLAY:
+    for key, ds in q1._DATASETS.items():
         print(f"=== linear/{key} ===", flush=True)
         try:
             C_tr, y_tr, C_va, y_va, C_te, y_te, _groups = q1.load_split(key)
@@ -263,7 +263,9 @@ def run_linear(cache: dict) -> None:
         d_macro, d_micro, d_fp = dense_reference(C_tr, y_tr, C_sel, y_sel)
         print(f"  dense macro-F1={d_macro:.4f} micro-F1={d_micro:.4f} footprint={d_fp} "
               f"(selection split n={len(y_sel)})", flush=True)
-        for penalty in CALIBRATED_PENALTIES:
+        for penalty in ds.penalties:
+            if penalty == "dense":
+                continue
             r = calibrate_cell(penalty, C_tr, y_tr, C_sel, y_sel, d_macro, d_micro,
                                f"linear/{key}")
             if r:
