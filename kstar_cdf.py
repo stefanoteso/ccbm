@@ -65,16 +65,16 @@ from pathlib import Path
 import numpy as np
 
 from ccbm.cdf import (
-    DENSE_LAM,
     OUT_DIR,
-    PENALTIES,
     footprint,
     lam_key,
     load_lambda_cache,
     per_instance_kstar,
     plot_cdf,
+    run_cell,
     sample_idx,
 )
+from ccbm.cdf import subtitle as cdf_subtitle
 from ccbm.data import DATASETS
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
@@ -179,10 +179,6 @@ def build_reprs(ds: DatasetConfig, prob_probe, raw_probe, Z_tr, Z_te):
     return {r: (tr[r], te[r], *geom[r]) for r in tr}
 
 
-def _subtitle(fp: int, k_total: int, f1: float, n: int, lam: float) -> str:
-    return f"footprint {fp}/{k_total}  macro-F1 {f1:.3f}  n={n}  $\\lambda$={lam:.4g}"
-
-
 def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
     cache = load_lambda_cache()
     feat = load_features(feature_path(ds.key))
@@ -198,42 +194,19 @@ def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
 
     for repr_name, (C_tr, C_te, cert_groups, box) in reprs.items():
         for penalty in ds.penalties:
-            out_path = OUT_DIR / f"kstar_cdf_{ds.key}_{repr_name}_{penalty}.pdf"
-            if out_path.exists() and not refit:
-                print(f"[{ds.key}/{repr_name}/{penalty}] {out_path} present, skipping "
-                      f"(--refit to recompute)", flush=True)
-                continue
-
-            if penalty == "dense":
-                lam = DENSE_LAM
-            else:
-                entry = cache.get(lam_key(REGIME, ds.key, repr_name, penalty))
-                if entry is None:
-                    print(f"[{ds.key}/{repr_name}/{penalty}] no lambda in "
-                          f"results/cdf_lambdas.json -- run calibrate_cdf_lambdas.py; "
-                          f"skipping this cell", flush=True)
-                    continue
-                lam = entry["lam"]
-
             cached = ds.model_dir / ds.cached_dense
-            if repr_name == "prob" and penalty == "dense" and cached.exists():
-                print(f"[{ds.key}/{repr_name}/{penalty}] loading cached {cached}", flush=True)
-                with open(cached, "rb") as f:
-                    model = pickle.load(f)
-                W, b = model.W, model.b
-            else:
-                print(f"[{ds.key}/{repr_name}/{penalty}] fitting (lam={lam:.6g})...", flush=True)
-                W, b = PENALTIES[penalty](C_tr, y_tr, lam)
-
-            y_hat = np.argmax(C_te @ W.T + b, axis=1)
-            f1 = label_f1(y_te, y_hat)
-            print(f"[{ds.key}/{repr_name}/{penalty}] footprint={footprint(W)}/{C_te.shape[1]} "
-                  f"macro-F1={f1:.4f}; computing k* on {len(idx)} instances...", flush=True)
-            kstars = per_instance_kstar(W, b, C_te[idx], y_hat[idx], cert_groups, box)
-            plot_cdf(kstars, k_total=C_te.shape[1],
-                     title=f"{ds.display}, {_REPR_TITLES[repr_name]} ({penalty})",
-                     out_path=out_path,
-                     subtitle=_subtitle(footprint(W), C_te.shape[1], f1, len(idx), lam))
+            run_cell(
+                regime=REGIME, key=ds.key, repr_name=repr_name, penalty=penalty,
+                C_tr=C_tr, y_tr=y_tr, C_te=C_te, y_te=y_te,
+                groups=cert_groups, box=box, idx=idx, cache=cache,
+                out_path=OUT_DIR / f"kstar_cdf_{ds.key}_{repr_name}_{penalty}.pdf",
+                title=f"{ds.display}, {_REPR_TITLES[repr_name]} ({penalty})",
+                refit=refit, tag=f"{ds.key}/{repr_name}/{penalty}",
+                # train.py's dense.pkl was fit at the same lam=1.0 CDF_LAM
+                # uses, so it's a valid shortcut only for prob/dense -- sparse
+                # cached models used train.py's own lambdas, not the CDF's.
+                cached_path=cached if (repr_name == "prob" and penalty == "dense") else None,
+            )
 
     _run_selective(ds, raw_probe, Z_tr, y_tr, Z_te, y_te, idx, cache, refit)
 
@@ -275,7 +248,7 @@ def _run_selective(ds, raw_probe, Z_tr, y_tr, Z_te, y_te, idx, cache, refit) -> 
     plot_cdf(kstars, k_total=k,
              title=f"{ds.display}, {_REPR_TITLES['selective']} (enet)",
              out_path=out_path,
-             subtitle=_subtitle(footprint(res.W), k, f1, len(idx), lam_w))
+             subtitle=cdf_subtitle(footprint(res.W), k, f1, f"n={len(idx)}", lam_w))
 
 
 def main() -> None:

@@ -63,19 +63,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ccbm.cdf import (
-    DENSE_LAM,
-    OUT_DIR,
-    PENALTIES,
-    footprint,
-    lam_key,
-    load_lambda_cache,
-    per_instance_kstar,
-    plot_cdf,
-    sample_idx,
-)
+from ccbm.cdf import OUT_DIR, load_lambda_cache, run_cell, sample_idx
 from ccbm.data import DATASETS
-from ccbm.model import label_f1
 
 REGIME = "linear"
 REPR = "gt"  # ground-truth binary concepts; no representation axis in Q1
@@ -125,38 +114,20 @@ def run_dataset(key: str, refit: bool = False) -> None:
     print(f"  {key}: k={k} groups={len(groups)} train={len(y_tr)} test={len(y_te)} "
           f"(CDF over {len(idx)})", flush=True)
 
-    for penalty in ds.penalties:
-        out_path = OUT_DIR / f"kstar_cdf_linear_{key}_{penalty}.pdf"
-        if out_path.exists() and not refit:
-            print(f"[{key}/{penalty}] {out_path} present, skipping (--refit to recompute)",
-                  flush=True)
-            continue
-        if penalty == "dense":
-            lam = DENSE_LAM
-        else:
-            entry = cache.get(lam_key(REGIME, key, REPR, penalty))
-            if entry is None:
-                print(f"[{key}/{penalty}] no lambda in results/cdf_lambdas.json -- run "
-                      f"calibrate_cdf_lambdas.py; skipping this cell", flush=True)
-                continue
-            lam = entry["lam"]
+    n_distinct = len(np.unique(C_te[idx], axis=0))
+    n_note = f"n={len(idx)}" if n_distinct == len(idx) else f"n={len(idx)} (\\leq{n_distinct} distinct)"
 
-        print(f"[{key}/{penalty}] fitting (lam={lam:.6g})...", flush=True)
-        W, b = PENALTIES[penalty](C_tr, y_tr, lam)
-        y_hat = np.argmax(C_te @ W.T + b, axis=1)
-        f1 = label_f1(y_te, y_hat)
-        print(f"[{key}/{penalty}] footprint={footprint(W)}/{k} macro-F1={f1:.4f}; "
-              f"computing k* on {len(idx)} instances...", flush=True)
+    for penalty in ds.penalties:
         # box=None -> the default [0,1] box plus a simplex per group, which is
         # the right C* for ground-truth binary concepts with one-hot categories.
-        kstars = per_instance_kstar(W, b, C_te[idx], y_hat[idx], groups, None)
-        n_distinct = len(np.unique(C_te[idx], axis=0))
-        n_note = f"n={len(idx)}" if n_distinct == len(idx) else f"n={len(idx)} (\\leq{n_distinct} distinct)"
-        plot_cdf(kstars, k_total=k,
-                 title=f"{ds.display}, ground-truth concepts ({penalty})",
-                 out_path=out_path,
-                 subtitle=f"footprint {footprint(W)}/{k}  macro-F1 {f1:.3f}  "
-                          f"{n_note}  $\\lambda$={lam:.4g}")
+        run_cell(
+            regime=REGIME, key=key, repr_name=REPR, penalty=penalty,
+            C_tr=C_tr, y_tr=y_tr, C_te=C_te, y_te=y_te,
+            groups=groups, box=None, idx=idx, cache=cache,
+            out_path=OUT_DIR / f"kstar_cdf_linear_{key}_{penalty}.pdf",
+            title=f"{ds.display}, ground-truth concepts ({penalty})",
+            refit=refit, tag=f"{key}/{penalty}", n_note=n_note,
+        )
 
 
 def main() -> None:

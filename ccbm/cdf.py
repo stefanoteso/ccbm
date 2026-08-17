@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
@@ -52,7 +53,7 @@ from ccbm.group_lasso import (
     fit_lasso_layer,
     fit_lasso_multinomial,
 )
-from ccbm.model import fit_inference_layer
+from ccbm.model import fit_inference_layer, label_f1
 
 OUT_DIR = Path("plots")
 LAMBDA_CACHE = Path("results/cdf_lambdas.json")
@@ -212,3 +213,79 @@ def plot_cdf(kstars: dict[str, np.ndarray], k_total: int, title: str, out_path: 
     fig.savefig(out_path)
     plt.close(fig)
     print(f"  wrote {out_path}", flush=True)
+
+
+def subtitle(fp: int, k_total: int, f1: float, n_note: str, lam: float, suffix: str = "") -> str:
+    """Standard plot_cdf subtitle: footprint/F1/n/lambda, shared by every
+    per-cell driver (Q1/Q2/Q3) plus Selective CBM's own cell in kstar_cdf.py.
+    `n_note` is the full "n=..." fragment (Q1 sometimes reports a distinct-
+    row count instead of a plain n=, see kstar_cdf_linear.py); `suffix` is
+    appended verbatim (Q3's "  $C^*=[-1,1]$")."""
+    return f"footprint {fp}/{k_total}  macro-F1 {f1:.3f}  {n_note}  $\\lambda$={lam:.4g}{suffix}"
+
+
+def run_cell(
+    *,
+    regime: str,
+    key: str,
+    repr_name: str,
+    penalty: str,
+    C_tr: np.ndarray,
+    y_tr: np.ndarray,
+    C_te: np.ndarray,
+    y_te: np.ndarray,
+    groups: list,
+    box,
+    idx: np.ndarray,
+    cache: dict,
+    out_path: Path,
+    title: str,
+    refit: bool,
+    tag: str,
+    n_note: str | None = None,
+    subtitle_suffix: str = "",
+    cached_path: Path | None = None,
+) -> None:
+    """Shared skip-if-plotted -> resolve lambda -> fit-or-load-cached ->
+    evaluate -> k*/grow-shrink -> plot pipeline, used by all three CDF
+    drivers (kstar_cdf_linear.py/Q1, kstar_cdf.py/Q2, kstar_cdf_vlm.py/Q3).
+    Writes nothing and returns silently if the cell is already plotted, or
+    its lambda is missing from results/cdf_lambdas.json.
+
+    `n_note`: overrides the default "n=<len(idx)>" subtitle fragment.
+    `subtitle_suffix`: appended verbatim after the lambda fragment.
+    `cached_path`: an optional pickled TrainedCBM-like object with .W/.b,
+    preferred over fitting when present (Q2's train.py-cached dense.pkl;
+    NOT reused for sparse penalties, whose train.py lambdas differ from the
+    CDF's own calibrated ones)."""
+    if out_path.exists() and not refit:
+        print(f"[{tag}] {out_path} present, skipping (--refit to recompute)", flush=True)
+        return
+    k = C_te.shape[1]
+    if penalty == "dense":
+        lam = DENSE_LAM
+    else:
+        entry = cache.get(lam_key(regime, key, repr_name, penalty))
+        if entry is None:
+            print(f"[{tag}] no lambda in results/cdf_lambdas.json -- run "
+                  f"calibrate_cdf_lambdas.py; skipping this cell", flush=True)
+            return
+        lam = entry["lam"]
+
+    if cached_path is not None and cached_path.exists():
+        print(f"[{tag}] loading cached {cached_path}", flush=True)
+        with open(cached_path, "rb") as f:
+            model = pickle.load(f)
+        W, b = model.W, model.b
+    else:
+        print(f"[{tag}] fitting (lam={lam:.6g})...", flush=True)
+        W, b = PENALTIES[penalty](C_tr, y_tr, lam)
+
+    y_hat = np.argmax(C_te @ W.T + b, axis=1)
+    f1 = label_f1(y_te, y_hat)
+    fp = footprint(W)
+    print(f"[{tag}] footprint={fp}/{k} macro-F1={f1:.4f}; computing k* on "
+          f"{len(idx)} instances...", flush=True)
+    kstars = per_instance_kstar(W, b, C_te[idx], y_hat[idx], groups, box)
+    subtitle_text = subtitle(fp, k, f1, n_note or f"n={len(idx)}", lam, subtitle_suffix)
+    plot_cdf(kstars, k_total=k, title=title, out_path=out_path, subtitle=subtitle_text)

@@ -58,20 +58,9 @@ from pathlib import Path
 
 import numpy as np
 
-from ccbm.cdf import (
-    DENSE_LAM,
-    OUT_DIR,
-    PENALTIES,
-    footprint,
-    lam_key,
-    load_lambda_cache,
-    per_instance_kstar,
-    plot_cdf,
-    sample_idx,
-)
+from ccbm.cdf import OUT_DIR, load_lambda_cache, run_cell, sample_idx
 from ccbm.data import ensure_val_split
 from ccbm.features import DEFAULT_CLIP_MODEL
-from ccbm.model import label_f1
 
 REGIME = "vlm"
 REPR = "sim"  # raw CLIP cosine similarities, left on the hypersphere
@@ -128,33 +117,15 @@ def run_vocab(vocab: str, refit: bool = False) -> None:
     box = (np.full(k, -1.0), np.full(k, 1.0))
 
     for penalty in PENALTY_LIST:
-        out_path = OUT_DIR / f"kstar_cdf_vlm_{vocab}_{penalty}.pdf"
-        if out_path.exists() and not refit:
-            print(f"[{vocab}/{penalty}] {out_path} present, skipping (--refit to recompute)",
-                  flush=True)
-            continue
-        if penalty == "dense":
-            lam = DENSE_LAM
-        else:
-            entry = cache.get(lam_key(REGIME, vocab, REPR, penalty))
-            if entry is None:
-                print(f"[{vocab}/{penalty}] no lambda in results/cdf_lambdas.json -- run "
-                      f"calibrate_cdf_lambdas.py; skipping this cell", flush=True)
-                continue
-            lam = entry["lam"]
-
-        print(f"[{vocab}/{penalty}] fitting (lam={lam:.6g})...", flush=True)
-        W, b = PENALTIES[penalty](C_tr, y_tr, lam)
-        y_hat = np.argmax(C_te @ W.T + b, axis=1)
-        f1 = label_f1(y_te, y_hat)
-        print(f"[{vocab}/{penalty}] footprint={footprint(W)}/{k} macro-F1={f1:.4f}; "
-              f"computing k* on {len(idx)} instances...", flush=True)
-        kstars = per_instance_kstar(W, b, C_te[idx], y_hat[idx], [], box)
-        plot_cdf(kstars, k_total=k,
-                 title=f"{VOCABS[vocab]} vocabulary on CUB ({penalty})",
-                 out_path=out_path,
-                 subtitle=f"footprint {footprint(W)}/{k}  macro-F1 {f1:.3f}  "
-                          f"n={len(idx)}  $\\lambda$={lam:.4g}  $C^*=[-1,1]$")
+        run_cell(
+            regime=REGIME, key=vocab, repr_name=REPR, penalty=penalty,
+            C_tr=C_tr, y_tr=y_tr, C_te=C_te, y_te=y_te,
+            groups=[], box=box, idx=idx, cache=cache,
+            out_path=OUT_DIR / f"kstar_cdf_vlm_{vocab}_{penalty}.pdf",
+            title=f"{VOCABS[vocab]} vocabulary on CUB ({penalty})",
+            refit=refit, tag=f"{vocab}/{penalty}",
+            subtitle_suffix="  $C^*=[-1,1]$",
+        )
 
 
 def main() -> None:
