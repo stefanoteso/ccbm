@@ -399,24 +399,27 @@ uv run python plot_kstar_sparsity.py
 
 # --- Phase 5.5: k*-CDF ablation plots (Prop 2's structure claim on the real backbone) --
 # One-off ablation (not one of the paper's main tables, but referenced by
-# fig:kstar-cdf): per-instance k*/grow-shrink CDFs comparing concepts-as-
-# probabilities vs. concepts-as-logits, at each cached sparsity level -- see
-# kstar_cdf.py's module docstring. Skipped per-dataset if that dataset's
-# real-backbone probe isn't present; Derm7pt/WBCAtt's "logit" lasso/glasso
-# lambdas aren't calibrated yet, so kstar_cdf.py skips those specific rows
-# on its own (dense + prob-side lasso/glasso still get plotted).
+# fig:kstar-cdf): per-instance k*/grow-shrink CDFs over three concept
+# representations -- probabilities ([0,1], bounded), logits ((-inf,+inf)),
+# and ReLU activations ([0,+inf), the one-sided clip used by Selective CBM
+# and CBM-AUC) -- at each cached sparsity level. See kstar_cdf.py's module
+# docstring. Skipped per-dataset if that dataset's real-backbone probe isn't
+# present; any (repr, sparsity) cell whose lambda isn't calibrated yet is
+# skipped by kstar_cdf.py itself, the rest still get plotted.
 echo "### Phase 5.5: k*-CDF ablation plots -> plots/kstar_cdf_*.pdf ###"
+# NOTE: no outer "output already present" guard here, unlike the other phases.
+# kstar_cdf.py resumes per (repr, sparsity) cell on its own (skip-if-PDF-
+# exists, --refit to override), and an outer guard keyed on any single cell
+# would wrongly skip the whole dataset whenever a NEW cell is added -- which
+# is exactly what happened when the "relu" repr was introduced alongside the
+# already-present prob/logit ones.
 run_kstar_cdf() {
     local dataset="$1"
-    if [ -z "$REFIT" ] && [ -f "plots/kstar_cdf_${dataset}_prob_dense.pdf" ]; then
-        echo "  plots/kstar_cdf_${dataset}_prob_dense.pdf already present, skipping $dataset"
-        return
-    fi
     if [ ! -f "models/${dataset}_backbone/_probe.pkl" ]; then
         echo "  (skipping $dataset -- models/${dataset}_backbone/_probe.pkl not present)"
         return
     fi
-    WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf.py "$dataset"
+    WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf.py "$dataset" $REFIT
 }
 run_kstar_cdf celeba
 run_kstar_cdf cub
