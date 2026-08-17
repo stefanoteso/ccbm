@@ -10,7 +10,7 @@ The rule (Stefano's): maximize sparsity subject to label F1 being at most
 10% worse than the dense fit's, i.e.
 
     minimize   footprint(W)
-    subject to label_f1 >= 0.90 * dense_label_f1,  and the fit converged
+    subject to label_f1 >= 0.90 * dense_label_f1
 
 `label_f1` is ccbm.model.label_f1 = MACRO-averaged F1, and it is evaluated
 on the TEST split -- both chosen to match `train.py`'s existing anchor
@@ -27,12 +27,27 @@ condition speaks to (a concept with a nonzero weight for even one rival
 class still arms the landmine). NOT per-class average support, which is what
 train.py's scan reports.
 
-The convergence requirement is not cosmetic: CUB's previous
-footprint-matched logit lambdas landed in a non-converged region and gave
-0.10 label accuracy on a 200-class problem (near chance). Candidates whose
-FISTA run hit max_iter without meeting tol are rejected; if that leaves the
-feasible set empty the sparsest F1-feasible candidate is reported anyway,
-loudly flagged.
+Convergence is REPORTED per cell but is NOT part of the constraint, and the
+reason is worth recording because an earlier version of this file got it
+wrong. That version blamed CUB's 0.10-label-accuracy logit lasso (near chance
+on 200 classes) on non-convergence and rejected non-converged candidates.
+Both were mistakes:
+
+  * Non-convergence here is cosmetic. Measured on wbcatt/prob/lasso at the
+    lambda this rule selects, max_iter=5000 reports converged=False yet gives
+    exactly the same footprint (5) and macro F1 (0.8999) as a run allowed
+    20000 iterations, with the objective agreeing to 9 significant figures.
+    The flag tracks "tol=1e-7 on max weight change not met yet", not "model
+    is wrong". Raising max_iter to 10000 still left 16/17 cells flagged, so
+    gating on it rejected nearly everything and discriminated nothing.
+  * CUB's real problem was simply a BAD LAMBDA. Footprint-matching to the
+    prob-side config pushed it far past the F1 cliff, and that rule never
+    checked accuracy at all. The F1 budget below excludes such a lambda by
+    construction -- that is the actual fix, and it would have caught CUB
+    regardless of convergence.
+
+Footprint ties therefore break toward the converged candidate, then toward
+higher F1, but a non-converged fit is never rejected outright.
 
 Because each (representation, penalty) cell is calibrated independently,
 prob/logit/relu end up at DIFFERENT footprints -- the CDF comparison is
@@ -71,13 +86,15 @@ from ccbm.group_lasso import (
     fit_group_lasso_multinomial,
     fit_lasso_multinomial,
 )
+from sklearn.metrics import f1_score
+
 from ccbm.model import fit_inference_layer, label_f1
 from kstar_cdf import _DATASETS
 from train import _dense_log_grid
 
 _F1_BUDGET = 0.90  # keep >= 90% of dense label F1 (i.e. at most 10% worse)
 _ALPHA = 0.99  # elastic-net L1 fraction: LF-CBM's and PCBM's shared default
-_MAX_ITER = 5000
+_MAX_ITER = 10000  # just above the 9400 needed for tol on wbcatt; see docstring
 _GRID_N = 14
 _SEED_LAM = 1e-5  # far below any collapse point observed across datasets
 _KINDS = ("lasso", "glasso", "enet")
@@ -101,11 +118,17 @@ def _fit(kind: str, C: np.ndarray, y: np.ndarray, lam: float, max_iter: int = _M
 
 
 def _eval(kind, C_tr, y_tr, C_te, y_te, lam):
-    """One grid candidate: (lam, f1, footprint, converged). Module-level so
-    ProcessPoolExecutor can pickle it."""
+    """One grid candidate: (lam, macro_f1, footprint, converged, micro_f1).
+    Module-level so ProcessPoolExecutor can pickle it. Selection uses the
+    macro figure (index 1, matching train.py); micro is carried along only so
+    the reported table shows how much the choice of averaging matters -- on
+    Derm7pt the two differ by more than a factor of two (0.30 vs 0.65), which
+    makes a 10%-of-dense budget a ~0.03 absolute margin under macro."""
     W, b, conv = _fit(kind, C_tr, y_tr, lam)
-    f1 = label_f1(y_te, np.argmax(C_te @ W.T + b, axis=1))
-    return lam, float(f1), _footprint(W), bool(conv)
+    y_hat = np.argmax(C_te @ W.T + b, axis=1)
+    macro = label_f1(y_te, y_hat)
+    micro = f1_score(y_te, y_hat, average="micro", zero_division=0)
+    return lam, float(macro), _footprint(W), bool(conv), float(micro)
 
 
 def _bracket(kind, C_tr, y_tr, growth: float = 3.0, max_steps: int = 30) -> tuple[float, float]:
@@ -129,8 +152,16 @@ def _bracket(kind, C_tr, y_tr, growth: float = 3.0, max_steps: int = 30) -> tupl
     return lo, lam
 
 
-def calibrate_cell(kind: str, C_tr, y_tr, C_te, y_te, dense_f1: float, tag: str) -> dict | None:
+def calibrate_cell(kind: str, C_tr, y_tr, C_te, y_te, dense_f1: float, dense_micro: float, tag: str) -> dict | None:
     lo, hi = _bracket(kind, C_tr, y_tr)
+    # Widen one growth step below `lo`. _bracket walks lambda by x3 and snaps
+    # `lo` to the first step where the footprint has visibly dropped, using a
+    # cheap 300-iter probe -- so `lo` can land ABOVE the F1 cliff and the grid
+    # then misses the feasible region entirely. That is exactly what happened
+    # to derm7pt/logit/glasso (bracket started at 0.0219, every candidate
+    # scored <= 0.3051 against a 0.3589 floor, cell left uncalibrated) while
+    # lasso/enet on the same data bracketed from 0.00729 and were fine.
+    lo = lo / 3.0
     grid = _dense_log_grid(lo, hi, n=_GRID_N)
     print(f"  [{tag}/{kind}] bracket [{lo:.3g}, {hi:.3g}], fitting {len(grid)} candidates...",
           flush=True)
@@ -143,17 +174,18 @@ def calibrate_cell(kind: str, C_tr, y_tr, C_te, y_te, dense_f1: float, tag: str)
         print(f"  [{tag}/{kind}] NO candidate keeps F1 >= {floor:.4f} "
               f"(best {max(r[1] for r in rows):.4f}) -- cell left uncalibrated", flush=True)
         return None
-    converged = [r for r in feasible if r[3]]
-    pool, degraded = (converged, False) if converged else (feasible, True)
-    lam, f1, fp, conv = min(pool, key=lambda r: (r[2], -r[1]))
-    if degraded:
-        print(f"  [{tag}/{kind}] WARNING: no F1-feasible candidate CONVERGED at "
-              f"max_iter={_MAX_ITER}; reporting sparsest feasible anyway (see CUB's "
-              f"near-chance lasso regression for why this matters)", flush=True)
+    # Convergence is REPORTED, not used as a filter. Measured on
+    # wbcatt/prob/lasso, a converged=False fit at max_iter=5000 gave exactly
+    # the same footprint and F1 as one allowed 20000 iterations (objective
+    # agreeing to 9 significant figures) -- the flag tracks "tol not yet met",
+    # not "model is wrong". Gating on it rejected 9/17 to 16/17 of all cells
+    # and discriminated nothing useful. Ties in footprint break toward the
+    # converged candidate, then toward higher F1.
+    lam, f1, fp, conv, micro = min(feasible, key=lambda r: (r[2], not r[3], -r[1]))
     print(f"  [{tag}/{kind}] lam={lam!r} footprint={fp} f1={f1:.4f} "
           f"(dense {dense_f1:.4f}, floor {floor:.4f}) converged={conv}", flush=True)
     return {"kind": kind, "lam": lam, "footprint": fp, "f1": f1, "converged": conv,
-            "dense_f1": dense_f1, "degraded": degraded}
+            "dense_f1": dense_f1, "micro_f1": micro, "dense_micro": dense_micro}
 
 
 def reprs_for(ds) -> dict[str, tuple]:
@@ -189,20 +221,24 @@ def main() -> None:
         reprs, y_tr, y_te = reprs_for(ds)
         for repr_name, (C_tr, C_te) in reprs.items():
             W, b = fit_inference_layer(C_tr, y_tr, sparse=False, lam=1.0)
-            dense_f1 = float(label_f1(y_te, np.argmax(C_te @ W.T + b, axis=1)))
+            _yh = np.argmax(C_te @ W.T + b, axis=1)
+            dense_f1 = float(label_f1(y_te, _yh))
+            dense_micro = float(f1_score(y_te, _yh, average="micro", zero_division=0))
             print(f" [{key}/{repr_name}] dense macro-F1={dense_f1:.4f} "
-                  f"footprint={_footprint(W)}", flush=True)
+                  f"micro-F1={dense_micro:.4f} footprint={_footprint(W)}", flush=True)
             kinds = _KINDS if len(ds.sparsity_configs) > 2 else ("lasso", "enet")
             for kind in kinds:
-                r = calibrate_cell(kind, C_tr, y_tr, C_te, y_te, dense_f1, f"{key}/{repr_name}")
+                r = calibrate_cell(kind, C_tr, y_tr, C_te, y_te, dense_f1, dense_micro, f"{key}/{repr_name}")
                 if r:
                     results[f"{key}/{repr_name}/{kind}"] = r
 
     print("\n=== summary (paste into kstar_cdf.py's _DATASETS) ===")
-    print(f"{'cell':34s} {'lam':>22s} {'footp':>6s} {'f1':>7s} {'dense_f1':>9s} {'conv':>5s}")
+    print(f"{'cell':30s} {'lam':>20s} {'footp':>6s} {'macroF1':>8s} {'(dense)':>8s} "
+          f"{'microF1':>8s} {'(dense)':>8s} {'conv':>5s}")
     for cell, r in results.items():
-        print(f"{cell:34s} {r['lam']:>22.12g} {r['footprint']:>6d} {r['f1']:>7.4f} "
-              f"{r['dense_f1']:>9.4f} {str(r['converged']):>5s}")
+        print(f"{cell:30s} {r['lam']:>20.12g} {r['footprint']:>6d} {r['f1']:>8.4f} "
+              f"{r['dense_f1']:>8.4f} {r['micro_f1']:>8.4f} {r['dense_micro']:>8.4f} "
+              f"{str(r['converged']):>5s}")
 
 
 if __name__ == "__main__":
