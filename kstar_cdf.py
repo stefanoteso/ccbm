@@ -103,11 +103,18 @@ _GROW_SHRINK_SEEDS = ("weight", "activation", "product")
 
 @dataclass(frozen=True)
 class SparsityConfig:
-    name: str  # "dense" / "lasso" / "glasso"
+    name: str  # "dense" / "lasso" / "glasso" / "enet"
     lam_prob: float
-    lam_logit: float | None  # None => not yet calibrated, skip the "logit" repr
+    lam_logit: float | None  # None => not yet calibrated, skip that (repr, sparsity) cell
     fit_fn: callable
     cached_name: str  # filename under models/{dataset}_backbone/, prob-lambda only
+    # ReLU activations have their own scale (a one-sided clip of the logits:
+    # same positive part, negatives collapsed to 0), so they need their own
+    # lambda rather than reusing either the prob- or the logit-side value.
+    lam_relu: float | None = None
+
+    def lam_for(self, repr_name: str) -> float | None:
+        return {"prob": self.lam_prob, "logit": self.lam_logit, "relu": self.lam_relu}[repr_name]
 
 
 @dataclass(frozen=True)
@@ -120,7 +127,8 @@ class DatasetConfig:
 
 
 _DENSE = SparsityConfig(
-    "dense", 1.0, 1.0, lambda C, y, lam: fit_inference_layer(C, y, sparse=False, lam=lam), "dense.pkl"
+    "dense", 1.0, 1.0, lambda C, y, lam: fit_inference_layer(C, y, sparse=False, lam=lam), "dense.pkl",
+    lam_relu=1.0,  # dense needs no calibration: lam is a fixed weak L2, same for every repr
 )
 
 
@@ -276,10 +284,16 @@ def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
                 logit_probe.raw_activations(Z_tr), logit_probe.raw_activations(Z_te), [],
                 (np.full(logit_probe.k, -np.inf), np.full(logit_probe.k, np.inf)),
             ),
+            "relu": (
+                np.maximum(0.0, logit_probe.raw_activations(Z_tr)),
+                np.maximum(0.0, logit_probe.raw_activations(Z_te)), [],
+                (np.zeros(logit_probe.k), np.full(logit_probe.k, np.inf)),
+            ),
         }
         repr_titles = {
             "prob": "concepts as probabilities (one-hot)",
             "logit": "concepts as logits (independent)",
+            "relu": "concepts as ReLU activations (independent)",
         }
     else:
         reprs = {
@@ -288,18 +302,27 @@ def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
                 prob_probe.raw_activations(Z_tr), prob_probe.raw_activations(Z_te), [],
                 (np.full(prob_probe.k, -np.inf), np.full(prob_probe.k, np.inf)),
             ),
+            "relu": (
+                np.maximum(0.0, prob_probe.raw_activations(Z_tr)),
+                np.maximum(0.0, prob_probe.raw_activations(Z_te)), [],
+                (np.zeros(prob_probe.k), np.full(prob_probe.k, np.inf)),
+            ),
         }
-        repr_titles = {"prob": "concepts as probabilities", "logit": "concepts as logits"}
+        repr_titles = {
+            "prob": "concepts as probabilities",
+            "logit": "concepts as logits",
+            "relu": "concepts as ReLU activations",
+        }
 
     rng = np.random.default_rng(_SEED)
     idx = rng.choice(len(y_te), size=min(_N_SAMPLE, len(y_te)), replace=False)
 
     for repr_name, (C_tr, C_te, cert_groups, box) in reprs.items():
         for cfg in ds.sparsity_configs:
-            lam = cfg.lam_prob if repr_name == "prob" else cfg.lam_logit
+            lam = cfg.lam_for(repr_name)
             if lam is None:
-                print(f"[{ds.key}/{repr_name}/{cfg.name}] logit lambda not yet calibrated "
-                      f"(needs scan+bisect); skipping. prob-side rows are unaffected.")
+                print(f"[{ds.key}/{repr_name}/{cfg.name}] {repr_name} lambda not yet calibrated "
+                      f"(needs scan+bisect); skipping. Other cells are unaffected.")
                 continue
 
             out_path = _OUT_DIR / f"kstar_cdf_{ds.key}_{repr_name}_{cfg.name}.pdf"

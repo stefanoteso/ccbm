@@ -90,6 +90,31 @@ def _l1_soft_threshold(W: np.ndarray, thresh: float) -> np.ndarray:
     return np.sign(W) * np.maximum(np.abs(W) - thresh, 0.0)
 
 
+def _elastic_net_soft_threshold(W: np.ndarray, thresh: float, alpha: float) -> np.ndarray:
+    """Proximal operator of thresh * (alpha*||W||_1 + (1-alpha)/2*||W||_2^2):
+    soft-thresholding at alpha*thresh followed by a uniform ridge shrinkage
+    factor 1/(1 + (1-alpha)*thresh).
+
+    Only the L1 part zeros entries, so the SUPPORT is governed by
+    alpha*thresh; the ridge factor rescales the survivors. Footprint is
+    nonetheless NOT a function of alpha*lam alone -- shrinking the survivors
+    changes the cross-entropy gradient, so more entries stay nonzero at
+    smaller alpha (empirically, on wbcatt at fixed alpha*lam=0.0198:
+    footprint 9 at alpha=1.0 rising monotonically to 29 at alpha=0.1).
+    (lam, alpha) is therefore identifiable from a footprint target plus one
+    more criterion, not degenerate along alpha*lam = const.
+
+    Matches the objective of madrylab's glm_saga (the solver LF-CBM/VLG-CBM
+    both vendor: `l1 = lam*alpha*|W|_1; l2 = 0.5*lam*(1-alpha)*|W|_2^2`), so
+    lambdas are directly comparable to the values reported there. NOTE that
+    PCBM's paper states a different scaling -- lam/(n_concepts*n_classes) *
+    (alpha*|w|_1 + (1-alpha)*|w|_2^2), with no 1/2 -- so PCBM lambdas are
+    NOT comparable to these without converting.
+    """
+    shrunk = np.sign(W) * np.maximum(np.abs(W) - alpha * thresh, 0.0)
+    return shrunk / (1.0 + (1.0 - alpha) * thresh)
+
+
 @dataclass
 class GroupLassoResult:
     W: np.ndarray
@@ -210,6 +235,30 @@ def fit_lasso_multinomial(
     )
 
 
+def fit_elastic_net_multinomial(
+    C: np.ndarray,
+    y: np.ndarray,
+    lam: float,
+    alpha: float = 0.99,
+    max_iter: int = 500,
+    tol: float = 1e-7,
+    W_init: np.ndarray | None = None,
+    b_init: np.ndarray | None = None,
+) -> GroupLassoResult:
+    """Fit W (m, k), b (m,) minimizing multinomial CE + lam * (alpha*||W||_1
+    + (1-alpha)/2*||W||_2^2) -- the penalty actually used by the mainstream
+    VLM-CBM line (LF-CBM, VLG-CBM, PCBM), none of which uses pure Lasso.
+    alpha=0.99 is their common default; alpha=1.0 degenerates to
+    fit_lasso_multinomial. Same FISTA engine, only the prox differs."""
+    pen = lambda W: float(alpha * np.abs(W).sum() + 0.5 * (1.0 - alpha) * (W**2).sum())
+    return _fista_multinomial(
+        C, y, lam,
+        prox=lambda W, t: _elastic_net_soft_threshold(W, t, alpha),
+        penalty_value=pen,
+        max_iter=max_iter, tol=tol, W_init=W_init, b_init=b_init,
+    )
+
+
 def _warn_if_not_converged(
     name: str, lam: float, max_iter: int, result: GroupLassoResult, verbose: bool
 ) -> None:
@@ -256,4 +305,29 @@ def fit_lasso_layer(
     fit_group_lasso_layer."""
     result = fit_lasso_multinomial(C_train, y_train, lam, max_iter=max_iter)
     _warn_if_not_converged("fit_lasso_layer", lam, max_iter, result, verbose)
+    return result.W, result.b
+
+
+def fit_elastic_net_layer(
+    C_train: np.ndarray,
+    y_train: np.ndarray,
+    lam: float,
+    alpha: float = 0.99,
+    max_iter: int = 500,
+    verbose: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """ccbm.model.fit_inference_layer-compatible entry point for elastic net
+    -- same convergence-warning convention as fit_group_lasso_layer.
+
+    Note the ridge term makes the objective strongly convex, so this
+    typically converges in FAR fewer iterations than the pure-L1 path at
+    comparable sparsity (on wbcatt: alpha=0.99 hit max_iter=5000 without
+    converging, alpha=0.5 converged in ~4.5k, alpha=0.1 in ~1.6k). Prefer
+    this over fit_lasso_layer where the literature allows it."""
+    result = fit_elastic_net_multinomial(
+        C_train, y_train, lam, alpha=alpha, max_iter=max_iter
+    )
+    _warn_if_not_converged(
+        f"fit_elastic_net_layer(alpha={alpha})", lam, max_iter, result, verbose
+    )
     return result.W, result.b
