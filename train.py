@@ -72,6 +72,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
+import threadpoolctl
 
 from ccbm.adapter import TrainedCBM
 from ccbm.data import DATASETS as _DATASETS
@@ -308,23 +309,38 @@ def _pick_lam(
     if not (need_lasso or need_glasso):
         return lasso_lam, glasso_lam
 
-    dense_f1, _ = _fit_and_eval("dense", 1.0, C_tr, y_tr, C_te, y_te, args)
-    print(f"  auto-anchor search: dense F1={dense_f1:.4f}", flush=True)
+    # The bracket search below is inherently sequential (each step's lambda
+    # depends on the previous step's result), so unlike the fine-grid scan
+    # further down it can't be parallelized across args.workers processes.
+    # But nothing else is running while it does -- train.py forces every
+    # BLAS call to 1 thread process-wide (see the top of this file) purely
+    # to avoid oversubscription once the ProcessPoolExecutor below starts N
+    # concurrent fits; during this single-fit sequential phase that's just
+    # (up to args.workers - 1) idle cores for no reason, most visible on a
+    # many-core machine fitting a large concept vocabulary (e.g. LaBo's
+    # 5711 concepts), where each sequential fit is the opposite of "cheap".
+    # threadpoolctl (not the OMP_NUM_THREADS env var, which BLAS reads only
+    # once at process start) can raise the limit at runtime for exactly this
+    # block, then restores it on __exit__ -- BEFORE the ProcessPoolExecutor
+    # below forks, so its workers still inherit the correct 1-thread limit.
+    with threadpoolctl.threadpool_limits(limits=args.workers):
+        dense_f1, _ = _fit_and_eval("dense", 1.0, C_tr, y_tr, C_te, y_te, args)
+        print(f"  auto-anchor search: dense F1={dense_f1:.4f}", flush=True)
 
-    lasso_grid: list[float] = []
-    glasso_grid: list[float] = []
-    if need_lasso:
-        lo, hi = _find_collapse_bracket(
-            "l1", C_tr, y_tr, C_te, y_te, args, lam0=_LASSO_SEED_LAM
-        )
-        lasso_grid = _dense_log_grid(lo, hi)
-        print(f"  Lasso collapse bracket: [{lo:.3g}, {hi:.3g}]", flush=True)
-    if need_glasso:
-        lo, hi = _find_collapse_bracket(
-            "grouplasso", C_tr, y_tr, C_te, y_te, args, lam0=_GLASSO_SEED_LAM
-        )
-        glasso_grid = _dense_log_grid(lo, hi)
-        print(f"  group-lasso collapse bracket: [{lo:.3g}, {hi:.3g}]", flush=True)
+        lasso_grid: list[float] = []
+        glasso_grid: list[float] = []
+        if need_lasso:
+            lo, hi = _find_collapse_bracket(
+                "l1", C_tr, y_tr, C_te, y_te, args, lam0=_LASSO_SEED_LAM
+            )
+            lasso_grid = _dense_log_grid(lo, hi)
+            print(f"  Lasso collapse bracket: [{lo:.3g}, {hi:.3g}]", flush=True)
+        if need_glasso:
+            lo, hi = _find_collapse_bracket(
+                "grouplasso", C_tr, y_tr, C_te, y_te, args, lam0=_GLASSO_SEED_LAM
+            )
+            glasso_grid = _dense_log_grid(lo, hi)
+            print(f"  group-lasso collapse bracket: [{lo:.3g}, {hi:.3g}]", flush=True)
 
     jobs = [("l1", lam) for lam in lasso_grid] + [
         ("grouplasso", lam) for lam in glasso_grid
