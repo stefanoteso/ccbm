@@ -4,6 +4,7 @@ from sklearn.linear_model import LogisticRegression
 
 from ccbm.group_lasso import (
     _group_soft_threshold,
+    _spectral_norm_sq,
     _l1_soft_threshold,
     fit_group_lasso_multinomial,
     fit_lasso_multinomial,
@@ -232,3 +233,34 @@ def test_lasso_matches_sklearn_saga():
         # correlated (multiple near-equivalent optima), so this checks the
         # objective value -- the quantity that IS unique -- not W itself.
         assert obj_fista == pytest.approx(obj_sklearn, abs=1e-3)
+
+
+# --- Lipschitz bound (_spectral_norm_sq) -------------------------------------
+def test_spectral_norm_sq_matches_the_full_eigendecomposition():
+    """_spectral_norm_sq reads only the top of the spectrum via Lanczos above
+    _LANCZOS_MIN_COLS columns. It must agree with the dense
+    eigvalsh(A.T @ A)[-1] it replaced: the value sets FISTA's step size, so a
+    wrong (too small) L would silently break the convergence guarantee."""
+    rng = np.random.default_rng(0)
+    for n, k in [(200, 8), (400, 20), (2000, 1500), (3000, 2048)]:
+        A = rng.normal(0, 1, (n, k))
+        want = float(np.linalg.eigvalsh(A.T @ A)[-1])
+        assert _spectral_norm_sq(A) == pytest.approx(want, rel=1e-9)
+
+
+def test_spectral_norm_sq_handles_degenerate_shapes():
+    """Rank-deficient and single-row/column inputs must not reach svds with an
+    ill-posed k=1 request."""
+    rng = np.random.default_rng(1)
+    for A in (np.ones((3000, 2048)), rng.normal(0, 1, (2000, 1)), rng.normal(0, 1, (1, 2048))):
+        want = float(np.linalg.eigvalsh(A.T @ A)[-1])
+        assert _spectral_norm_sq(A) == pytest.approx(want, rel=1e-9)
+
+
+def test_spectral_norm_sq_is_deterministic():
+    """svds seeds Lanczos randomly unless given v0. The step size 1/L
+    determines the whole FISTA trajectory, so a random start would make every
+    cached fit -- and results/cdf_lambdas.json -- irreproducible between runs
+    (ccbm.cdf's docstring promises the cache regenerates identically)."""
+    A = np.random.default_rng(2).normal(0, 1, (3000, 2048))
+    assert len({_spectral_norm_sq(A) for _ in range(5)}) == 1
