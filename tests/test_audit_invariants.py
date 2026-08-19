@@ -229,3 +229,34 @@ def test_relu_and_prob_boxes_are_bounded_below_logit_is_not():
     assert not np.any(np.isfinite(geom["logit"][1][0]))  # logit lower bound -inf
     assert geom["prob"][1] is None  # default [0,1] + simplex
     assert len(geom["prob"][0]) > 0  # CUB really does have groups
+
+
+# --- worker thread pinning ---------------------------------------------------
+def _worker_thread_counts(_):
+    import threadpoolctl
+
+    import scipy.sparse.linalg  # noqa: F401  (force the OpenMP runtime to load)
+    import sklearn.linear_model  # noqa: F401
+    return [d["num_threads"] for d in threadpoolctl.threadpool_info()]
+
+
+def test_pool_workers_are_pinned_to_a_single_thread(monkeypatch):
+    """Every ProcessPoolExecutor here runs `workers` processes that are each
+    only single-job parallel, so each MUST stay single-threaded internally:
+    workers x (core-wide BLAS/OpenMP pool) oversubscribes badly enough to
+    hang the machine (64 workers x 6 OpenMP threads on 64 cores did exactly
+    that). The scripts' top-of-file os.environ.setdefault does not prevent
+    it -- setdefault respects a value the environment already exports, which
+    is the case this pins."""
+    from concurrent.futures import ProcessPoolExecutor
+
+    from ccbm.parallel import init_single_threaded_worker
+
+    monkeypatch.setenv("OMP_NUM_THREADS", "6")  # the machine-exports-6 case
+    with ProcessPoolExecutor(
+        max_workers=2, initializer=init_single_threaded_worker
+    ) as ex:
+        counts = list(ex.map(_worker_thread_counts, range(2)))
+    for per_worker in counts:
+        assert per_worker, "no BLAS/OpenMP runtime seen; test would be vacuous"
+        assert set(per_worker) == {1}, f"worker not single-threaded: {per_worker}"

@@ -80,6 +80,7 @@ from ccbm.data import BACKBONE_DATASETS as _BACKBONE_DATASETS
 from ccbm.features import DEFAULT_CLIP_MODEL, feature_path, load_features
 from ccbm.group_lasso import fit_group_lasso_layer
 from ccbm.model import concept_f1, fit_concept_probe, fit_inference_layer, label_f1
+from ccbm.parallel import init_single_threaded_worker
 from ccbm.paths import csv_path, model_dir, model_dir_vlm
 from ccbm.vlm import fit_weak_probe
 
@@ -351,7 +352,10 @@ def _pick_lam(
         flush=True,
     )
     results: dict[tuple[str, float], tuple[float, float]] = {}
-    with ProcessPoolExecutor(max_workers=min(args.workers, len(jobs))) as ex:
+    with ProcessPoolExecutor(
+        max_workers=min(args.workers, len(jobs)),
+        initializer=init_single_threaded_worker,
+    ) as ex:
         futs = {
             ex.submit(_fit_and_eval, kind, lam, C_tr, y_tr, C_te, y_te, args): (
                 kind,

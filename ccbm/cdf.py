@@ -54,6 +54,7 @@ from ccbm.group_lasso import (
     fit_lasso_multinomial,
 )
 from ccbm.model import fit_inference_layer, label_f1
+from ccbm.parallel import init_single_threaded_worker
 
 OUT_DIR = Path("plots")
 LAMBDA_CACHE = Path("results/cdf_lambdas.json")
@@ -161,7 +162,7 @@ def per_instance_kstar(W, b, C, y, groups, box, workers: int = WORKERS) -> dict[
     second parallel driver."""
     chunks = [c for c in np.array_split(np.arange(len(y)), workers) if len(c)]
     results: list[dict | None] = [None] * len(y)
-    with ProcessPoolExecutor(max_workers=workers) as ex:
+    with ProcessPoolExecutor(max_workers=workers, initializer=init_single_threaded_worker) as ex:
         futs = {
             ex.submit(_process_chunk, W, b, groups, box, C[chunk], y[chunk]): chunk
             for chunk in chunks
