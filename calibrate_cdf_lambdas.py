@@ -1,76 +1,37 @@
 """Pick the sparsity lambdas used by the Q1/Q2/Q3 CDF plots, and cache them in
 results/cdf_lambdas.json.
 
-DISTINCT from the lambdas in the k*-sweep TABLES (results/kstar_sweep*.csv),
-which come from train.py's own `_pick_lam`/`pick_sparsity_anchors` anchor
-search and are left alone. The tables deliberately report a whole
-sparsity/F1 tradeoff curve; a CDF plot needs ONE operating point per cell.
+DISTINCT from the k*-sweep TABLES' lambdas (train.py's own anchor search,
+left alone) -- those report a whole sparsity/F1 tradeoff curve, a CDF plot
+needs ONE operating point per cell.
 
-The rule: maximize sparsity subject to label F1 being at most 10% worse than
-the dense fit's, i.e.
+The rule:
 
     minimize   footprint(W)
     subject to label_f1 >= 0.90 * dense_label_f1
 
-`label_f1` is ccbm.model.label_f1 = MACRO-averaged F1, evaluated on the
-VALIDATION split -- never on test, which is what the CDFs are computed over.
-Selecting lambda on the same split the plots report would make the reported F1
-optimistically biased and fit lambda to test noise. Datasets without a native
-val split (CUB and every UCI set) get one carved out of train by
-ccbm.data.ensure_val_split (10% of train, stratified, fixed seed); CelebA,
-Derm7pt and WBCAtt ship their own.
+`label_f1` is MACRO F1 (matches train.py's anchor search), on the VALIDATION
+split -- never test, which is what the CDFs report over, or selection would
+be optimistically biased. Falls back to test (loudly logged) only if a cell
+has no val instances at all.
 
-Macro (rather than micro) matches `train.py`'s existing anchor search, whose
-`pick_sparsity_anchors` targets are ratios of a dense_f1 computed the same
-way, with 0.90 among them, so the two lambda families stay methodologically
-comparable. Micro is also reported per cell because the choice matters: on
-derm7pt the sparse fits score macro ~0.29 against dense ~0.30 (a ~0.03
-absolute budget) while micro is ~0.66 against ~0.65 -- essentially flat, so a
-micro budget would not constrain anything there.
+`footprint` = concept columns with any nonzero weight across ALL classes --
+what Prop 2's exact-zero condition speaks to, not train.py's per-class
+average support.
 
-If a cell has NO val instances (ensure_val_split declines when a class would
-be left with no training data), selection falls back to test and says so
-loudly in the log -- it is a methodological compromise, not a silent one.
+Convergence is reported but NOT part of the constraint -- it is cosmetic
+here (tracks "tol not met yet", not "model is wrong"); ties break toward the
+converged candidate, then higher F1, but a non-converged fit is never
+rejected.
 
-`footprint` = concept COLUMNS with any nonzero weight across ALL classes --
-the quantity Prop 2's exact-zero condition speaks to (a concept with a nonzero
-weight for even one rival class still arms the landmine). NOT per-class
-average support, which is what train.py's scan reports.
+Each cell is calibrated independently, so representations end up at
+DIFFERENT footprints -- this is "each at its own sparsest deployable point",
+not equal sparsity. The achieved footprint is stamped on every plot.
 
-Convergence is REPORTED but is NOT part of the constraint, and the reason is
-worth recording because an earlier version of this file got it wrong. That
-version blamed CUB's 0.10-label-accuracy logit lasso (near chance on 200
-classes) on non-convergence and rejected non-converged candidates. Both were
-mistakes:
-
-  * Non-convergence here is cosmetic. Measured on wbcatt/prob/lasso at the
-    lambda this rule selects, max_iter=5000 reports converged=False yet gives
-    exactly the same footprint (5) and macro F1 (0.8999) as a run allowed
-    20000 iterations, with the objective agreeing to 9 significant figures.
-    The flag tracks "tol=1e-7 on max weight change not met yet", not "model is
-    wrong". Even at max_iter=10000, 16/17 cells stayed flagged.
-  * CUB's real problem was simply a BAD LAMBDA. Footprint-matching to the
-    prob-side config pushed it far past the F1 cliff, and that rule never
-    checked accuracy at all. The F1 budget excludes such a lambda by
-    construction -- that is the actual fix.
-
-Footprint ties break toward the converged candidate, then toward higher F1,
-but a non-converged fit is never rejected outright.
-
-Because each cell is calibrated independently, representations end up at
-DIFFERENT footprints: the CDF comparison is "each representation at its own
-sparsest deployable operating point", not "all held at equal sparsity". The
-achieved footprint is stamped on every plot so this is auditable. It is safe
-for the paper's claim only because the effect size is large (wbcatt/dense:
-grow-shrink needs 8.15 concepts under probabilities vs 31.00, the entire
-bottleneck, under logits).
-
-Selective CBM needs TWO lambdas (lam_w on W, lam_pi on the gate's output), so
-it is calibrated on a small joint grid rather than a 1-D scan. Its alpha
-(0.99) and dropout rate (0.2) are kept from the paper; lam_w/lam_pi are NOT,
-because their published values (8e-4 / 1e-4) were tuned against frozen cosine
-similarities in [-1,1] and lam_pi penalizes an output magnitude, making it
-scale-dependent -- our activations are logits with std ~3.65.
+Selective CBM needs TWO lambdas (lam_w, lam_pi), calibrated on a small joint
+grid. lam_w/lam_pi are NOT the paper's published values -- those were tuned
+against cosine similarities in [-1,1] and lam_pi is scale-dependent, so they
+don't transfer to our logits.
 
 Usage:
     uv run python calibrate_cdf_lambdas.py [regime ...]   # linear|backbone|vlm
@@ -181,12 +142,8 @@ def dense_reference(C_tr, y_tr, C_sel, y_sel):
 
 def calibrate_cell(penalty, C_tr, y_tr, C_sel, y_sel, dense_f1, dense_micro, tag) -> dict | None:
     lo, hi = _bracket(penalty, C_tr, y_tr)
-    # Widen one growth step below `lo`. _bracket walks lambda by x3 and snaps
-    # `lo` to the first step where the footprint visibly dropped, using a cheap
-    # 300-iter probe -- so `lo` can land ABOVE the F1 cliff and the grid then
-    # misses the feasible region entirely. That left derm7pt/logit/glasso
-    # uncalibrated (bracket from 0.0219, every candidate <= 0.3051 against a
-    # 0.3589 floor) while lasso/enet on the same data bracketed from 0.00729.
+    # Widen one growth step below `lo`: _bracket's cheap probe can snap `lo`
+    # above the F1 cliff, making the grid miss the feasible region entirely.
     lo = lo / 3.0
     grid = _dense_log_grid(lo, hi, n=_GRID_N)
     print(f"  [{tag}/{penalty}] bracket [{lo:.3g}, {hi:.3g}], {len(grid)} candidates...",

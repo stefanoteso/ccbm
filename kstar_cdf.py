@@ -1,49 +1,26 @@
 """Q2: k*/grow-shrink CDF plots on the real CLIP-backbone datasets.
 
 Four concept representations x four sparsification strategies per dataset.
+Representations differ ONLY in the adversary's admissible set C*:
 
-Representations differ ONLY in what the adversary's admissible set C* is, and
-that is the whole point -- Prop 1 needs an unbounded coordinate:
+  * "prob"      -- cached probe (sigmoid + softmax per group). C* = [0,1]^k
+                   + simplex per group. BOUNDED and declared.
+  * "logit"     -- independent probe (groups=[]), raw affine scores.
+                   C* = R^k. UNBOUNDED: Prop 1 applies.
+  * "relu"      -- max(0, logit). C* = [0,+inf)^k. Coordinatewise monotone,
+                   so no oracle change needed; escapes Prop 1's total
+                   collapse but still admits no compact explanations.
+  * "selective" -- Selective CBM (Schrodi et al. 2025): pi(c) = max(0, c-o),
+                   o trainable. Certified in pi-space over the gate-
+                   transformed box (see ccbm.selective). One cell per
+                   dataset, not crossed with the four penalties -- it's a
+                   model with its own elastic net, not a fifth penalty.
 
-  * "prob"   -- the cached probe: sigmoid probabilities for standalone
-                attributes, softmax within each real one-hot attribute group.
-                C* = [0,1]^k intersected with a simplex per group. BOUNDED,
-                and the bound is declared by the architecture.
-  * "logit"  -- an independently-fit probe (groups=[], one sigmoid per
-                concept), its raw pre-sigmoid affine scores, certified with no
-                simplex and C* = R^k. UNBOUNDED: Prop 1 applies.
-  * "relu"   -- max(0, logit): the one-sided clip used by CBM-AUC's
-                conceptizer and (via its gate) Selective CBM. C* = [0,+inf)^k.
-                ReLU is coordinatewise monotone so the image of a box is a
-                box, and no oracle change is needed. Sits strictly between the
-                two endpoints: it escapes Prop 1's total-collapse conclusion
-                (the adversary loses leverage wherever the sign of
-                w_yhat,j - w_y',j cooperates) while still admitting no compact
-                explanations.
-  * "selective" -- Selective CBM (Schrodi et al. 2025), ReLU-selector variant:
-                pi(c) = max(0, c - o) with o trainable, fit jointly with W
-                under elastic net on both W and pi's output, plus concept
-                dropout. See ccbm.selective. Certified in pi-space over the
-                gate-transformed box, which is exact because pi is
-                coordinatewise monotone. One cell per dataset rather than a
-                full penalty sweep: Selective CBM is a MODEL that already
-                bundles its own elastic-net penalties, not a fourth penalty to
-                cross with the others.
+CelebA has no attribute categories, so its "prob" has no simplex and group
+lasso is omitted (redundant with lasso on a 2-class target).
 
-CelebA is the exception on both axes: it has no attribute categories at all,
-so its "prob" is plain independent sigmoids (no simplex), and group lasso is
-omitted because with a 2-class target and singleton groups it is redundant
-with plain lasso (the same reasoning as train.py's _pick_lam need_glasso).
-
-Lambdas come from results/cdf_lambdas.json (calibrate_cdf_lambdas.py), NOT
-from this file -- see ccbm.cdf. A cell whose lambda is missing is skipped with
-a message. Each (repr, penalty) cell is calibrated independently, so
-footprints DIFFER across cells; the achieved footprint is stamped on every
-plot so a reader can confirm a cross-representation gap is not merely a
-sparsity gap.
-
-Each cell is skipped if its output PDF already exists, so an interrupted run
-resumes for free -- pass --refit to force recomputation.
+Lambdas come from results/cdf_lambdas.json; a missing one skips the cell.
+Skips a cell whose output PDF already exists -- pass --refit to force it.
 
 Usage:
     uv run python kstar_cdf.py [dataset ...] [--refit]

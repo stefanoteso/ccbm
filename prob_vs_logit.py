@@ -1,42 +1,19 @@
-"""Does modeling concepts as bounded (grouped-softmax or independent-sigmoid)
-probabilities cost concept/label F1, relative to unbounded independent
-logits, under sequential training? Appendix support for the claim in
-kstar_cdf.py's "prob" solution to Prop 2's exact-zero trap (concepts-as-
-probabilities bounds the adversary's C*, at a potential accuracy cost we
-need to rule out).
+"""Does modeling concepts as bounded probabilities (vs. unbounded logits)
+cost concept/label F1? Appendix support for kstar_cdf.py's "prob" solution
+to Prop 1.
 
-Dense inference layer ONLY (lam=1.0, ccbm.model.fit_inference_layer's
-default, the same fixed weak L2 every other dense cell in this repo uses).
-The sparse configs are deliberately out of scope: their lambdas are each
-calibrated independently against their own dense fit's F1
-(calibrate_cdf_lambdas.py), so prob and logit land at DIFFERENT footprints and
-an accuracy comparison across them would confound the representation with the
-sparsity level. Dense is the one setting where both sides are unambiguously
-matched -- same penalty, same lambda, full footprint.
+Dense inference layer ONLY: sparse lambdas are calibrated independently per
+representation, so prob/logit would land at different footprints and
+confound representation with sparsity. Dense is the one setting where both
+sides are matched -- same penalty, same lambda, full footprint.
 
-Two metrics, both MICRO-averaged (pooled TP/FP/FN, not averaged per-concept-
-variable or per-class):
+Two MICRO-averaged metrics: concept F1 (pooled over one-hot columns, via
+ConceptProbe-style hard labels -- for CelebA, which has no groups, prob and
+logit reduce to the identical evaluation by construction) and label F1
+(pooled over classes, on the dense layer's test predictions).
 
-  * Concept F1: pooled across every one-hot column -- both the individual
-    columns of a real attribute group (e.g. all of CUB's "has_bill_shape::*")
-    and standalone/ungrouped binary attributes -- via ConceptProbe-style hard
-    labels (argmax within each real group; 0.5-threshold for standalone
-    attributes) against the ground-truth multi-hot concept matrix. Depends
-    only on the concept probe, not on the inference layer -- one score per
-    (dataset, repr). For CelebA, which has no real attribute groups at all,
-    "prob" and "logit" reduce to the identical independent-sigmoid
-    evaluation by construction (sigmoid is monotone, threshold 0.5 <=>
-    logit 0) -- not evidence either way, just reported for completeness.
-
-  * Label F1: pooled across all m classes on the dense inference layer's test
-    predictions. For single-label multiclass, micro-F1 = micro-precision =
-    micro-recall = accuracy; still routed through sklearn's average="micro"
-    for the fewer-than-observed-classes edge case rather than assuming the
-    identity holds exactly.
-
-Output: results/prob_vs_logit.csv (one row per (dataset, repr)) and
-results/prob_vs_logit.tex (the same data as a booktabs table). Skips a
-dataset already fully written unless --refit is passed.
+Output: results/prob_vs_logit.{csv,tex}. Skips a dataset already written
+unless --refit.
 
 Usage:
     uv run python prob_vs_logit.py [dataset ...] [--refit]

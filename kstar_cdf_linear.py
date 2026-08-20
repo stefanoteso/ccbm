@@ -1,50 +1,26 @@
 """Q1: k*/grow-shrink CDF plots for PURE LINEAR inference layers, on ground-
 truth concept labels -- no backbone, no probe.
 
-Two families of datasets, both fit directly on their own ground-truth
-concept labels (no CLIP embedding involved at all):
+Two dataset families, both fit directly on ground-truth concept labels: the
+UCI tabular sets, and the no-backbone variants of Q2's four datasets (same
+data as results/<dataset>_no_backbone.csv, re-certified across penalties
+instead of one sparsity level).
 
-  * the UCI tabular sets (Car Evaluation, Mushroom, Nursery), and
-  * the no-backbone variants of the four datasets Q2 also studies with a real
-    CLIP backbone (CUB, CelebA, Derm7pt, WBCAtt) -- the same ground-truth
-    concept_labels/split ccbm.data's loaders already produce, and the same
-    ones results/<dataset>_no_backbone.csv (reproduce.sh Phase 2, train.py
-    without --backbone) reports label/concept F1 for. This is deliberately
-    the SAME data as that table, just re-certified across dense/lasso/
-    elastic-net/group-lasso for the CDF rather than a single sparsity level.
+No representation axis -- concepts are already bounded [0,1] -- only the
+sparsification strategy (dense/lasso/enet/glasso; glasso omitted for CelebA,
+which has no attribute groups). C* = [0,1]^k + simplex per group: bounded
+and declared, so Prop 1's precondition fails throughout Q1 by construction.
+This is the CONTROL for Q2. Its penalty comparison is weaker evidence than
+Q2's: on car/mushroom, lasso/enet/glasso pick the identical surviving
+concept set (only nursery differentiates them).
 
-There is no representation axis to sweep in either family: concepts are
-already the "ideal" bounded [0,1] values (one-hot groups sum to 1), so the
-logit/ReLU/probability distinction Q2 studies has no meaning here. The only
-axis is the sparsification strategy: dense vs. lasso vs. elastic net
-(alpha=0.99) vs. per-concept group lasso -- omitted for CelebA, which has no
-real attribute groups at all, making group lasso redundant with plain lasso
-on singleton "groups" (the same reasoning as Q2's _NO_GLASSO).
+CAVEAT -- CUB's concepts are CLASS-level (every image of a class shares one
+majority-vote vector), so its test split has only ~200 distinct concept
+rows despite 5794 instances. Its CDF panel is per-CLASS AXp size weighted by
+class frequency, not per-instance like the others; run_dataset() reports the
+distinct-row count in the subtitle.
 
-C* is the default box [0,1]^k intersected with the probability simplex on
-each real one-hot attribute group. Because the concepts are bounded AND the
-bound is declared, Prop 1's precondition (i) fails throughout Q1 by
-construction: this regime is the CONTROL for Q2 -- it establishes that
-compact AXps exist at all once the representation is bounded and declared,
-before Q2 shows what happens when that's taken away. Its own penalty
-comparison is weaker evidence than Q2's: measured on the UCI sets, lasso/
-elastic-net/group-lasso select the IDENTICAL surviving concept set on car and
-mushroom (only nursery differentiates them) -- the data-forced support is
-achievable by every penalty there, so this axis mainly matters on the larger,
-messier real-world sets (CelebA/Derm7pt/WBCAtt; see the CUB caveat below).
-
-CAVEAT -- CUB's ground-truth concepts are CLASS-LEVEL, not per-image: CUB's
-loader assigns every image of a class the same majority-vote attribute
-vector (concept_labels = class_attrs[labels]), so its no-backbone test split
-has only ~200 distinct concept rows (one per class) despite 5794 rows and a
-1000-instance CDF sample. The CUB panel is therefore a CDF over per-CLASS
-AXp size, weighted by class frequency, not a per-instance CDF like the other
-six panels -- run_dataset() reports the distinct-row count in the plot
-subtitle so this travels with the numbers. It is still the same data
-results/cub_no_backbone.csv reports, just re-certified across penalties.
-
-Lambdas come from results/cdf_lambdas.json (calibrate_cdf_lambdas.py); the
-repr slot in the cache key is the literal "gt" (ground-truth concepts).
+Lambdas come from results/cdf_lambdas.json; the repr slot is "gt".
 
 Usage:
     uv run python kstar_cdf_linear.py [dataset ...] [--refit]
