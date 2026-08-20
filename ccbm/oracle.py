@@ -1,19 +1,14 @@
-"""Closed-form oracle for weak-CAXp feasibility, and the grow-shrink CAXp
-algorithm built on top of it.
+"""Closed-form oracle for weak-CAXp feasibility, plus grow-shrink on top.
 
-The oracle decides, for a candidate explanation E and a certificate given by
-a per-concept box [l, u] (possibly +-inf, i.e. universal) plus optional
-disjoint one-hot concept groups, whether a counterfactual c' exists that
-keeps c'_E = c_E, satisfies the certificate, and flips the hard-class
-prediction. Because the certificate's free-concept region is always either a
-box or a box-bounded simplex (per group), the per-rival-class feasibility
-check reduces to a separable min/max of a linear functional -- solved in
-closed form (no LP solver needed), following an approach cross-checked
-against LP/brute-force in tests/test_oracle.py.
+Given a candidate explanation E and a certificate (per-concept box [l, u],
+possibly infinite, intersected with a one-hot simplex on each group), decides
+whether some c' matching c on E satisfies the certificate and flips the
+prediction. The free region is a box or a box-bounded simplex, so each rival
+class reduces to a separable min of a linear functional -- closed form, no LP
+solver. Cross-checked against brute force in tests/test_oracle.py.
 
-The box (l, u) is passed in explicitly rather than baked into the model, so
-callers are free to choose whatever box the experiment calls for (e.g. the
-[0,1] box used throughout for the universal certificate).
+The box is passed in, not baked into the model, so callers pick the one their
+experiment calls for.
 """
 
 from __future__ import annotations
@@ -33,13 +28,10 @@ class OracleResult:
 
 
 def _min_affine_over_box(a: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
-    """Row-wise min of a @ x over box [lo, hi], for each row of `a`.
+    """Row-wise min of a @ x over box [lo, hi]. a: (rows, vars) -> (rows,).
 
-    a: (n_rows, n_vars); lo, hi: (n_vars,). Returns (n_rows,).
-
-    Coefficients that are exactly zero contribute zero regardless of the
-    bound value, even when the bound is +-inf (0 * inf would otherwise be
-    nan under plain elementwise multiplication).
+    Zero coefficients contribute zero even against an infinite bound
+    (0 * inf would be nan).
     """
     pos = a >= 0
     bound = np.where(pos, lo, hi)
@@ -51,19 +43,16 @@ def _min_affine_over_box(a: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.nd
 def _min_affine_over_bounded_simplex(
     a: np.ndarray, lo: np.ndarray, hi: np.ndarray, total: float
 ) -> float:
-    """Minimize a . x s.t. sum(x) = total, lo_i <= x_i <= hi_i (single row `a`).
+    """Minimize a . x s.t. sum(x) = total, lo <= x <= hi (single row `a`).
 
-    Closed-form greedy solution to this bounded-transportation LP: start at
-    the lower bounds, then push the remaining budget onto the
-    smallest-coefficient coordinates first (each up to its own upper bound).
+    Greedy: start at the lower bounds, then spend the remaining budget on the
+    smallest coefficients first.
     """
     base = float(np.dot(a, lo))
     remaining = total - float(lo.sum())
     capacity = hi - lo
-    # 1e-9 is tighter than float32 summation noise (concept probabilities
-    # from a real, float32-backed probe can be off from an exact simplex sum
-    # by ~1e-8, e.g. 2**-26) -- observed in practice as a false "infeasible"
-    # ValueError on perfectly legitimate real-backbone data.
+    # Loose enough to absorb float32 summation noise from a real probe --
+    # a tighter tol raised false "infeasible" errors on legitimate data.
     tol = 1e-6
     if remaining < -tol or remaining > capacity.sum() + tol:
         raise ValueError(
@@ -95,18 +84,12 @@ def oracle(
     u: np.ndarray,
     groups: list[np.ndarray] | None = None,
 ) -> OracleResult:
-    """Oracle(E, PreCond, PostCond=hard-class): does a violating c' exist?
+    """Does a c' exist that matches c on E, stays in the certificate, and
+    flips the prediction?
 
-    PreCond is given by the box [l, u] intersected, on each group in
-    `groups`, with the one-hot simplex sum_{i in group} c'_i = 1, c'_i >= 0.
-
-    `c` must be representation-consistent with this: for every group, its
-    values must already sum to 1 (as produced by e.g.
-    ccbm.model.ConceptProbe.logits when the probe was fit with matching
-    groups) -- a raw per-concept logit vector does not satisfy this and will
-    be rejected, since fixed (observed) and free (counterfactual) group
-    values must live in the same space for the simplex constraint to be
-    meaningful.
+    `c` must be representation-consistent with `groups`: each group's values
+    must already sum to 1. Raw logits do not, and are rejected -- fixed and
+    counterfactual group values have to live in the same space.
     """
     k = c.shape[0]
     A, b0 = rival_diffs(W, b, y)  # (m-1, k), (m-1,)
@@ -184,18 +167,10 @@ def grow_shrink(
     exactly), so grow is guaranteed to terminate. The result is a
     subset-minimal weak CAXp (a CAXp) under the given certificate.
 
-    The grow phase is a BINARY search, not a linear scan, and returns exactly
-    the set the scan would have. Growing along `idx_order` only ever asks
-    which is the shortest valid PREFIX of one fixed sequence, and those
-    prefixes are nested, so validity is monotone non-decreasing in prefix
-    length (fixing more concepts can only shrink the adversary's feasible
-    region -- the same fact ccbm.experiments.minimal_heuristic_k already
-    exploits for k*). Both find the minimal validating prefix length; the
-    scan needs one oracle call per concept it adds, the binary search
-    O(log k). This is what makes grow_shrink affordable on large concept
-    banks: on the LaBo vocabulary (k=10000, with k* at ~95% of it) the scan
-    spent ~9500 oracle calls per seed reaching a first valid set, roughly
-    half of grow_shrink's total cost there.
+    Grow binary-searches for the shortest valid prefix of `idx_order` rather
+    than scanning it: prefixes are nested and validity is monotone under
+    superset, so both find the same prefix, in O(log k) calls instead of one
+    per concept added. Shrink is still O(|E|) and dominates.
     """
     k = c.shape[0]
     if order is None:

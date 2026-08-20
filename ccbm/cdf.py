@@ -1,33 +1,15 @@
-"""Shared machinery for the k*/grow-shrink CDF plots, used by all three
-regimes:
+"""Shared machinery for the k*/grow-shrink CDF plots (Q1 kstar_cdf_linear.py,
+Q2 kstar_cdf.py, Q3 kstar_cdf_vlm.py).
 
-  * kstar_cdf_linear.py (Q1) -- pure linear inference layers on the UCI sets,
-    ground-truth binary concepts, box [0,1] + real one-hot simplices.
-  * kstar_cdf.py         (Q2) -- real CLIP backbone, three concept
-    representations (probabilities / logits / ReLU) plus Selective CBM.
-  * kstar_cdf_vlm.py     (Q3) -- VLM-CBMs on CUB over three vocabularies,
-    activations left on the hypersphere, box [-1,1].
+The k*/grow-shrink driver and the penalty registry live here so the three
+regimes stay comparable -- letting them drift would silently invalidate
+cross-regime comparisons.
 
-Two things live here because getting them inconsistent between regimes would
-silently invalidate cross-regime comparisons: the per-instance k*/grow-shrink
-driver (same sample size, same seed, same grow-shrink seeds everywhere) and
-the penalty registry (same four sparsification strategies, same solver, same
-elastic-net alpha).
-
-Lambda cache
-------------
-Every (regime, dataset, repr, penalty) cell needs its own lambda -- roughly
-60 cells across Q1-Q3 -- so they are NOT hardcoded. calibrate_cdf_lambdas.py
-writes results/cdf_lambdas.json, keyed "{regime}/{dataset}/{repr}/{penalty}",
-and the plot scripts read it; a missing key means that cell is skipped with a
-message rather than plotted against a guessed lambda. Fits are deterministic
-(FISTA from W=0, fixed sampling seed), so the cache regenerates identically
-on any machine -- which matters because results/ is gitignored and does not
-travel with the repo.
-
-Cache values are dicts, not bare floats, so a cell can carry more than one
-lambda (Selective CBM needs lam_w AND lam_pi) plus the achieved
-footprint/F1 for auditability.
+Lambdas are per (regime, dataset, repr, penalty) cell and are NOT hardcoded:
+calibrate_cdf_lambdas.py writes results/cdf_lambdas.json, the plot scripts
+read it, and a missing key skips that cell rather than guessing. Cache values
+are dicts so a cell can carry more than one lambda (Selective CBM needs
+lam_w and lam_pi) plus the achieved footprint/F1.
 """
 
 from __future__ import annotations
@@ -63,19 +45,10 @@ N_SAMPLE = 1000
 SEED = 0
 WORKERS = int(os.environ.get("WORKERS", "10"))
 
-# Cells too expensive to certify at N_SAMPLE, keyed by the cell's dataset/vocab
-# name. Lives here rather than in a driver so sweep.py and kstar_cdf_vlm.py
-# cannot disagree about how many instances a given cell was measured over.
-#
-# LaBo: 10000 concepts, with k* sitting at ~95% of that (9414-9765 over a
-# sample of 4 test instances). grow_shrink's shrink phase is one oracle call
-# per fixed concept, so that is ~9500 calls per seed, ~24 min/instance across
-# the three seeds -- against 0.4s for the k* binary search on the same
-# instance. At 1000 instances that is ~6.5h per config on 62 cores, and LaBo
-# has 6 cached configs. Because k* is so tightly concentrated there (a ~3%
-# spread), a 100-instance CDF is visually indistinguishable from a
-# 1000-instance one at a tenth of the cost. Every plot and CSV stamps its own
-# n, so the reduced sample is visible wherever the numbers are read.
+# Cells too expensive to certify at N_SAMPLE. Lives here, not in a driver, so
+# sweep.py and kstar_cdf_vlm.py can't report different n for the same cell.
+# LaBo: ~10k concepts with k* at ~95% of them, so grow_shrink costs ~24
+# min/instance. k* is tightly concentrated there, so 100 instances suffice.
 N_SAMPLE_OVERRIDES = {"labo_cub_filtered": 100}
 
 
@@ -83,14 +56,12 @@ def n_sample_for(key: str) -> int:
     """Instances to certify for cell `key` -- N_SAMPLE unless overridden."""
     return N_SAMPLE_OVERRIDES.get(key, N_SAMPLE)
 
-# Elastic-net L1 fraction. 0.99 is the shared default of every mainstream
-# method that uses elastic net here (LF-CBM, VLG-CBM, PCBM, UCBM), so it is
-# fixed rather than calibrated; only lambda is searched.
+# Elastic-net L1 fraction: the shared default of LF-CBM/VLG-CBM/PCBM/UCBM.
+# Fixed rather than calibrated; only lambda is searched.
 ALPHA = 0.99
 
-# Convergence cap for the sparse solvers. 10000 is above the ~9400 FISTA
-# needed to meet tol=1e-7 on the wbcatt cells; see calibrate_cdf_lambdas.py's
-# docstring on why a non-converged flag here is cosmetic rather than fatal.
+# Convergence cap for the sparse solvers. A non-converged flag here is
+# cosmetic, not fatal -- see calibrate_cdf_lambdas.py.
 MAX_ITER = 10000
 
 SERIES = [
@@ -104,11 +75,8 @@ GROW_SHRINK_SEEDS = ("weight", "activation", "product")
 
 
 # --- penalties ---------------------------------------------------------------
-# Single source of truth for the three sparse penalties, at the "multinomial"
-# level (returns the full GroupLassoResult, including .converged) --
-# calibrate_cdf_lambdas.py reads this directly instead of re-dispatching by
-# name off its own copy, so it can never drift from what the plot scripts
-# below actually fit.
+# Single source of truth for the sparse penalties. calibrate_cdf_lambdas.py
+# reads this directly (it needs .converged) so it can't drift from PENALTIES.
 MULTINOMIAL_FITTERS: dict[str, callable] = {
     "lasso": fit_lasso_multinomial,
     "glasso": fit_group_lasso_multinomial,
@@ -117,10 +85,8 @@ MULTINOMIAL_FITTERS: dict[str, callable] = {
 CALIBRATED_PENALTIES = ("lasso", "glasso", "enet")
 DENSE_LAM = 1.0
 
-# "dense" takes lam=1.0 as a fixed weak L2 and is never calibrated. The other
-# three all get their lambda from the cache. These wrap the *_layer variants
-# (not MULTINOMIAL_FITTERS above) because they carry the non-convergence
-# warnings.warn -- silent for the calibrator's grid search, load-bearing here.
+# "dense" is a fixed weak L2, never calibrated. Wraps the *_layer variants
+# (not MULTINOMIAL_FITTERS) because those carry the non-convergence warning.
 PENALTIES: dict[str, callable] = {
     "dense": lambda C, y, lam: fit_inference_layer(C, y, sparse=False, lam=lam),
     "lasso": lambda C, y, lam: fit_lasso_layer(C, y, lam, max_iter=MAX_ITER, verbose=False),
@@ -132,10 +98,9 @@ PENALTIES: dict[str, callable] = {
 
 
 def footprint(W: np.ndarray) -> int:
-    """Concept COLUMNS with any nonzero weight across ALL classes -- the
-    quantity Prop 2's exact-zero condition speaks to, and the sparsity
-    measure reported alongside every calibrated lambda. NOT per-class average
-    support (which is what train.py's own scan reports)."""
+    """Concept columns with any nonzero weight across ALL classes -- what
+    Prop 2's exact-zero condition speaks to. NOT train.py's per-class
+    average support."""
     return int(np.sum(np.any(W != 0, axis=0)))
 
 
@@ -173,13 +138,10 @@ def _process_chunk(W, b, groups, box, C_chunk, y_chunk):
 
 
 def per_instance_kstar(W, b, C, y, groups, box, workers: int = WORKERS) -> dict[str, np.ndarray]:
-    """Per-instance minimal heuristic k* (binary search, three heuristics) and
-    grow-shrink's own best-of-3-seed weak-CAXp size, all under the SAME box
-    and group structure -- so the four series in one plot are directly
-    comparable. Also returns "gs_seed" (str per instance, the winning seed
-    name) -- unused by the plot scripts but exact per-instance data
-    sweep.py's stats need, so it is computed here once rather than in a
-    second parallel driver."""
+    """Per-instance k* (three heuristics) and grow-shrink's best-of-3-seed
+    size, under the SAME box and groups so the four plot series are
+    comparable. "gs_seed" is for sweep.py's stats; the plot scripts ignore it.
+    """
     chunks = [c for c in np.array_split(np.arange(len(y)), workers) if len(c)]
     results: list[dict | None] = [None] * len(y)
     with ProcessPoolExecutor(max_workers=workers, initializer=init_single_threaded_worker) as ex:
@@ -200,8 +162,7 @@ def per_instance_kstar(W, b, C, y, groups, box, workers: int = WORKERS) -> dict[
 
 
 def sample_idx(n: int, n_sample: int = N_SAMPLE, seed: int = SEED) -> np.ndarray:
-    """Fixed-seed test-instance subsample, shared across regimes so CDFs are
-    computed over comparable sample sizes."""
+    """Fixed-seed test subsample, shared across regimes."""
     rng = np.random.default_rng(seed)
     return rng.choice(n, size=min(n_sample, n), replace=False)
 
@@ -237,11 +198,8 @@ def plot_cdf(kstars: dict[str, np.ndarray], k_total: int, title: str, out_path: 
 
 
 def subtitle(fp: int, k_total: int, f1: float, n_note: str, lam: float, suffix: str = "") -> str:
-    """Standard plot_cdf subtitle: footprint/F1/n/lambda, shared by every
-    per-cell driver (Q1/Q2/Q3) plus Selective CBM's own cell in kstar_cdf.py.
-    `n_note` is the full "n=..." fragment (Q1 sometimes reports a distinct-
-    row count instead of a plain n=, see kstar_cdf_linear.py); `suffix` is
-    appended verbatim (Q3's "  $C^*=[-1,1]$")."""
+    """plot_cdf subtitle. `n_note` is the whole "n=..." fragment (Q1 may add a
+    distinct-row count); `suffix` is appended verbatim (Q3's box)."""
     return f"footprint {fp}/{k_total}  macro-F1 {f1:.3f}  {n_note}  $\\lambda$={lam:.4g}{suffix}"
 
 
@@ -267,18 +225,13 @@ def run_cell(
     subtitle_suffix: str = "",
     cached_path: Path | None = None,
 ) -> None:
-    """Shared skip-if-plotted -> resolve lambda -> fit-or-load-cached ->
-    evaluate -> k*/grow-shrink -> plot pipeline, used by all three CDF
-    drivers (kstar_cdf_linear.py/Q1, kstar_cdf.py/Q2, kstar_cdf_vlm.py/Q3).
-    Writes nothing and returns silently if the cell is already plotted, or
-    its lambda is missing from results/cdf_lambdas.json.
+    """One CDF cell: skip-if-plotted -> resolve lambda -> fit (or load
+    `cached_path`) -> evaluate -> k*/grow-shrink -> plot. Returns silently if
+    already plotted or if the lambda is missing from the cache.
 
-    `n_note`: overrides the default "n=<len(idx)>" subtitle fragment.
-    `subtitle_suffix`: appended verbatim after the lambda fragment.
-    `cached_path`: an optional pickled TrainedCBM-like object with .W/.b,
-    preferred over fitting when present (Q2's train.py-cached dense.pkl;
-    NOT reused for sparse penalties, whose train.py lambdas differ from the
-    CDF's own calibrated ones)."""
+    `cached_path` is only safe for cells train.py fit at the same lambda --
+    its sparse lambdas differ from the CDF's calibrated ones.
+    """
     if out_path.exists() and not refit:
         print(f"[{tag}] {out_path} present, skipping (--refit to recompute)", flush=True)
         return

@@ -1,44 +1,14 @@
-"""Group-lasso- and Lasso-penalized multinomial logistic regression, both
-solved with the same FISTA engine.
+"""Sparse multinomial logistic regression (lasso / group lasso / elastic net),
+all on one FISTA engine -- only the prox differs.
 
-No mainstream Python library (sklearn, skglm, groupyr, group-lasso) supports
-a *multinomial* (>2 class) softmax loss with a group-L2 penalty -- they only
-support binary logistic loss with group penalties (see the code review
-discussion this module resolves). This implements it directly, and reuses
-the same solver for plain per-entry L1 (train.py's "l1"/Lasso configs)
-instead of sklearn's SAGA: SAGA has no principled early-stopping check here
-(see fit_inference_layer's historical note about it rarely converging
-within max_iter on near-separable --backbone data) and its own verbose
-per-epoch logging can print a `change: inf` when a strong penalty drives
-every weight to exactly zero (the reported max_change/max_weight ratio is
-then 0/0-adjacent) -- cosmetic, but this FISTA engine's tol-based
-convergence check (shared with the group-lasso path below) doesn't have
-that quirk.
+    minimize_{W,b}  (1/n) sum_i CE(softmax(C_i @ W.T + b), y_i) + lam * pen(W)
 
-Problem (group-lasso):
-    minimize_{W,b}  (1/n) sum_i CE(softmax(C_i @ W.T + b), y_i)
-                     + lam * sum_j || W[:, j] ||_2
+W is (m, k): m classes, k concepts. A group here is one concept's weight
+column ACROSS ALL classes -- not ccbm.oracle's one-hot simplex groups, which
+this module never reads. Zeroing a column means no class uses that concept.
 
-Problem (lasso): same loss, penalty replaced with lam * sum_{j,c} |W[c, j]|
-(plain entrywise L1).
-
-W has shape (m, k) (m classes, k concepts), b has shape (m,). The group
-penalty groups each concept's weight *across all classes* (column j of W)
-into one group -- NOT the one-hot categorical concept-groups used elsewhere
-in ccbm (ccbm.oracle's simplex groups). Driving a whole column to exactly
-zero means no class uses that concept at all: this is the "global" sparsity
-lever the paper's empirical Q2 results say is needed to shrink the universal
-certificate, as opposed to per-class (row-wise) L1, which only zeros
-class-concept pairs independently.
-
-Solver: FISTA (Beck & Teboulle 2009), a proximal gradient method with
-Nesterov-style momentum. The loss's smooth part (multinomial cross-entropy)
-has a known Lipschitz-continuous gradient; the non-smooth part (either
-penalty) has a closed-form proximal operator (block soft-thresholding for
-group-L2, plain soft-thresholding for L1), so no generic solver/LP/QP is
-needed -- consistent with the rest of ccbm's "closed-form where possible"
-approach. Only the prox operator differs between the two penalties; the
-loss/gradient/step-size/momentum loop below is shared.
+Written by hand because no mainstream library does multinomial softmax with a
+group-L2 penalty (they only do binary logistic).
 """
 
 from __future__ import annotations
@@ -82,68 +52,35 @@ def multinomial_loss_and_grad(
 
 
 def _group_soft_threshold(W: np.ndarray, thresh: float) -> np.ndarray:
-    """Proximal operator of thresh * sum_j ||W[:, j]||_2: block soft-
-    thresholding, applied independently to each column."""
+    """Prox of thresh * sum_j ||W[:, j]||_2: block soft-threshold per column."""
     col_norms = np.linalg.norm(W, axis=0)  # (k,)
     scale = np.maximum(0.0, 1.0 - thresh / np.maximum(col_norms, 1e-12))
     return W * scale  # broadcasts (m,k) * (k,)
 
 
 def _l1_soft_threshold(W: np.ndarray, thresh: float) -> np.ndarray:
-    """Proximal operator of thresh * ||W||_1 (entrywise): plain scalar
-    soft-thresholding per entry -- the per-class-L1 (Lasso) analogue of
-    _group_soft_threshold's per-concept-column group-L2 threshold."""
+    """Prox of thresh * ||W||_1: entrywise soft-thresholding."""
     return np.sign(W) * np.maximum(np.abs(W) - thresh, 0.0)
 
 
 def _elastic_net_soft_threshold(W: np.ndarray, thresh: float, alpha: float) -> np.ndarray:
-    """Proximal operator of thresh * (alpha*||W||_1 + (1-alpha)/2*||W||_2^2):
-    soft-thresholding at alpha*thresh followed by a uniform ridge shrinkage
-    factor 1/(1 + (1-alpha)*thresh).
+    """Prox of thresh * (alpha*||W||_1 + (1-alpha)/2*||W||_2^2): soft-threshold
+    at alpha*thresh, then a uniform ridge shrink.
 
-    Only the L1 part zeros entries, so the SUPPORT is governed by
-    alpha*thresh; the ridge factor rescales the survivors. Footprint is
-    nonetheless NOT a function of alpha*lam alone -- shrinking the survivors
-    changes the cross-entropy gradient, so more entries stay nonzero at
-    smaller alpha (empirically, on wbcatt at fixed alpha*lam=0.0198:
-    footprint 9 at alpha=1.0 rising monotonically to 29 at alpha=0.1).
-    (lam, alpha) is therefore identifiable from a footprint target plus one
-    more criterion, not degenerate along alpha*lam = const.
-
-    Matches the objective of madrylab's glm_saga (the solver LF-CBM/VLG-CBM
-    both vendor: `l1 = lam*alpha*|W|_1; l2 = 0.5*lam*(1-alpha)*|W|_2^2`), so
-    lambdas are directly comparable to the values reported there. NOTE that
-    PCBM's paper states a different scaling -- lam/(n_concepts*n_classes) *
-    (alpha*|w|_1 + (1-alpha)*|w|_2^2), with no 1/2 -- so PCBM lambdas are
-    NOT comparable to these without converting.
+    Same objective as madrylab's glm_saga (vendored by LF-CBM/VLG-CBM), so
+    lambdas are comparable to theirs. PCBM scales differently -- its lambdas
+    are not.
     """
     shrunk = np.sign(W) * np.maximum(np.abs(W) - alpha * thresh, 0.0)
     return shrunk / (1.0 + (1.0 - alpha) * thresh)
 
 
 def _spectral_norm_sq(A: np.ndarray) -> float:
-    """Largest squared singular value of A, i.e. the largest eigenvalue of
-    A.T @ A -- the only part of that spectrum _fista_multinomial's Lipschitz
-    bound actually reads.
+    """Largest squared singular value of A (== top eigenvalue of A.T @ A).
 
-    Computing it as `eigvalsh(A.T @ A)[-1]` (as this did originally) throws
-    away almost all of its own work: forming the Gram matrix is O(n*k^2) and
-    the full eigendecomposition another O(k^3), to keep one number. A single
-    Lanczos pass (scipy's svds with k=1) gets the same value without ever
-    forming the Gram. On the LaBo vocabulary (n=5394, k=5711) that is ~20s ->
-    ~4s per fit, agreeing with the dense result to a relative 7e-15 -- and
-    it is paid once per fit, on every candidate of the anchor search and the
-    lambda calibration grid alike.
-
-    Two deliberate details:
-      * `v0` is fixed rather than left to svds' default random start. The
-        step size 1/L determines the whole FISTA trajectory, so a random
-        start would make fits -- and therefore results/cdf_lambdas.json and
-        every cached model -- irreproducible between runs.
-      * Small matrices keep the dense path: Lanczos has no advantage there,
-        and k=1 must stay below the matrix rank for svds to be well-posed.
-    Falls back to the dense path if ARPACK fails to converge, so a hard
-    Lanczos case degrades in speed rather than breaking the fit.
+    Lanczos on big matrices, dense eigendecomposition on small ones. `v0` is
+    pinned, NOT random: L sets FISTA's step size, so a random start would
+    make every cached fit irreproducible.
     """
     if A.shape[1] < _LANCZOS_MIN_COLS or min(A.shape) < 2:
         return float(np.linalg.eigvalsh(A.T @ A)[-1])
@@ -174,26 +111,12 @@ def _fista_multinomial(
     W_init: np.ndarray | None,
     b_init: np.ndarray | None,
 ) -> GroupLassoResult:
-    """Shared FISTA loop for both penalties below: fit W (m, k), b (m,)
-    minimizing multinomial CE + lam * penalty(W), where `prox` is the
-    penalty's proximal operator and `penalty_value` its scalar value (used
-    only for the reported objective history, not the update itself).
+    """FISTA for multinomial CE + lam * penalty(W). `penalty_value` only feeds
+    the reported objective history, not the update.
 
-    Step size is a fixed 1/L, with L an analytic Lipschitz bound on the
-    multinomial loss's gradient: the per-sample logit Hessian
-    diag(p) - p p^T is PSD with eigenvalues in [0, 1) (it's the covariance
-    of a one-hot categorical draw), so the Hessian of the mean loss w.r.t.
-    vec(W, b) is bounded in operator norm by (1/n) * sigma_max([C, 1])^2 --
-    computed on C augmented with a constant column of ones, since b is also
-    updated by a gradient step every iteration and its "feature" (the ones
-    column) must be included in the bound, not just C's. This bound can be
-    loose (no problem-specific tightening), but it is always a valid upper
-    bound, so plain (non-backtracking) FISTA with step = 1/L is guaranteed
-    to converge, for either penalty (the bound doesn't depend on which one
-    is used, only on C).
-
-    sigma_max itself comes from _spectral_norm_sq, which reads just the top
-    of the spectrum instead of computing all of it.
+    Step is a fixed 1/L with L = sigma_max([C, 1])^2 / n, a valid upper bound
+    on the loss's Lipschitz constant (hence no backtracking needed). C is
+    augmented with a ones column because b takes a gradient step too.
     """
     n, k = C.shape
     m = int(y.max()) + 1
@@ -246,8 +169,7 @@ def fit_group_lasso_multinomial(
     W_init: np.ndarray | None = None,
     b_init: np.ndarray | None = None,
 ) -> GroupLassoResult:
-    """Fit W (m, k), b (m,) minimizing multinomial CE + lam * group-L2(W)
-    (each concept-column of W is one group) -- see module docstring."""
+    """CE + lam * sum_j ||W[:, j]||_2 (one group per concept)."""
     return _fista_multinomial(
         C, y, lam,
         prox=_group_soft_threshold,
@@ -265,10 +187,7 @@ def fit_lasso_multinomial(
     W_init: np.ndarray | None = None,
     b_init: np.ndarray | None = None,
 ) -> GroupLassoResult:
-    """Fit W (m, k), b (m,) minimizing multinomial CE + lam * ||W||_1
-    (plain per-class-per-concept L1, i.e.\\ train.py's "l1"/Lasso configs) --
-    same FISTA engine as fit_group_lasso_multinomial, only the prox differs.
-    Replaces sklearn's SAGA (see module docstring for why)."""
+    """CE + lam * ||W||_1 (entrywise)."""
     return _fista_multinomial(
         C, y, lam,
         prox=_l1_soft_threshold,
@@ -287,11 +206,8 @@ def fit_elastic_net_multinomial(
     W_init: np.ndarray | None = None,
     b_init: np.ndarray | None = None,
 ) -> GroupLassoResult:
-    """Fit W (m, k), b (m,) minimizing multinomial CE + lam * (alpha*||W||_1
-    + (1-alpha)/2*||W||_2^2) -- the penalty actually used by the mainstream
-    VLM-CBM line (LF-CBM, VLG-CBM, PCBM), none of which uses pure Lasso.
-    alpha=0.99 is their common default; alpha=1.0 degenerates to
-    fit_lasso_multinomial. Same FISTA engine, only the prox differs."""
+    """CE + lam * (alpha*||W||_1 + (1-alpha)/2*||W||_2^2), the VLM-CBM
+    penalty (LF-CBM/VLG-CBM/PCBM). alpha=1 degenerates to plain lasso."""
     pen = lambda W: float(alpha * np.abs(W).sum() + 0.5 * (1.0 - alpha) * (W**2).sum())
     return _fista_multinomial(
         C, y, lam,
@@ -327,11 +243,8 @@ def _fit_layer(
     verbose: bool,
     **kwargs,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """ccbm.model.fit_inference_layer-compatible entry point shared by the
-    three fit_*_layer wrappers below: fit, then warn (loudly, since a
-    non-converged fit silently under-sparsifies and can invert the
-    conclusion of a global-vs-per-class sparsity comparison) if the solver
-    hit max_iter without reaching its convergence tolerance."""
+    """fit_inference_layer-compatible entry point: fit, then warn if the
+    solver hit max_iter (a non-converged fit under-sparsifies silently)."""
     result = fit_fn(C_train, y_train, lam, max_iter=max_iter, **kwargs)
     _warn_if_not_converged(name, lam, max_iter, result, verbose)
     return result.W, result.b
@@ -355,7 +268,6 @@ def fit_lasso_layer(
     max_iter: int = 500,
     verbose: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Plain L1 (train.py's "l1" configs)."""
     return _fit_layer(fit_lasso_multinomial, "fit_lasso_layer",
                        C_train, y_train, lam, max_iter, verbose)
 
@@ -368,10 +280,7 @@ def fit_elastic_net_layer(
     max_iter: int = 500,
     verbose: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Note the ridge term makes the objective strongly convex, so this
-    typically converges in FAR fewer iterations than the pure-L1 path at
-    comparable sparsity (on wbcatt: alpha=0.99 hit max_iter=5000 without
-    converging, alpha=0.5 converged in ~4.5k, alpha=0.1 in ~1.6k). Prefer
-    this over fit_lasso_layer where the literature allows it."""
+    """The ridge term makes this converge in far fewer iterations than the
+    pure-L1 path at comparable sparsity."""
     return _fit_layer(fit_elastic_net_multinomial, f"fit_elastic_net_layer(alpha={alpha})",
                        C_train, y_train, lam, max_iter, verbose, alpha=alpha)
