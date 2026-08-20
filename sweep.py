@@ -1,20 +1,12 @@
-"""Per-instance minimal-k* sweep (binary search per heuristic + grow_shrink's
-best-of-3-seeds size), across every cached inference-layer config.
+"""Per-instance minimal-k* sweep (k* + grow_shrink) across every cached
+inference-layer config.
 
-Two regimes (mirrors train.py):
-  * no-backbone (default): fits over every ccbm.data.DATASETS entry,
-    loading (W, b) tuples from models/<dataset>_no_backbone/, and writes
-    results/kstar_sweep.csv.
-  * --backbone: loads TrainedCBM models from models/<dataset>_backbone for
-    every ccbm.data.BACKBONE_DATASETS entry (cub, celeba, derm7pt, wbcatt),
-    computes concepts from the probe's softmax output on real CLIP
-    features, additionally reports label/concept F1, and writes
-    results/kstar_sweep_backbone.csv.
+Two regimes (mirrors train.py): no-backbone (default, models/*_no_backbone/
+-> results/kstar_sweep.csv) and --backbone (models/*_backbone/, adds label/
+concept F1 -> results/kstar_sweep_backbone.csv).
 
-Concepts under --backbone are *soft* probe outputs (a group's members sum to
-1 but aren't {0,1}), so fixing a group's argmax member no longer forces the
-rest to zero the way one-hot ground truth does: expect larger, qualitatively
-different k*/grow_shrink values than the no-backbone regime.
+--backbone concepts are soft probe outputs, not one-hot, so fixing a group's
+argmax no longer zeros the rest -- expect larger k*/grow_shrink values.
 
 Usage:
     uv run python sweep.py
@@ -140,11 +132,8 @@ def _sweep_no_backbone(name, loader_fn, cache_dir, n_sample, workers=10) -> list
 
 
 def _sweep_or_skip(name: str, fn) -> list[dict]:
-    """Run fn() (a _sweep_no_backbone/_sweep_backbone call) and skip that one
-    dataset -- instead of aborting the whole sweep -- if its raw data or
-    features file isn't present. Needed now that not every dataset is
-    guaranteed local (Derm7pt requires manual registration; WBCAtt's images
-    are a separate download from its attribute CSVs -- see reproduce.sh)."""
+    """Skip one dataset, instead of aborting the whole sweep, if its data or
+    features aren't present."""
     try:
         return fn()
     except FileNotFoundError as e:
@@ -267,11 +256,8 @@ def _backbone_all(workers: int) -> dict[str, list[dict]]:
 def _sweep_weak_vlm(
     name, dataset, vocab, cache_dir, n_sample, seed=0, workers=10
 ) -> list[dict]:
-    """Mirrors _sweep_backbone, but the "concepts" are already exactly the
-    calibrated scores train.py cached (see ccbm.vlm) -- there's no probe to
-    recompute from (WeakConceptProbe.logits deliberately isn't implemented)
-    and no ground-truth concept annotations for this vocabulary, so no
-    concept_f1 column here."""
+    """Mirrors _sweep_backbone, but "concepts" are train.py's already-
+    calibrated scores -- no probe to recompute from, no concept_f1."""
     scores_path = Path(f"features/{dataset}_{DEFAULT_CLIP_MODEL.lower()}_{vocab}_scores.npz")
     print(f"\nLoading {name} scores ({scores_path})...", flush=True)
     with np.load(scores_path, allow_pickle=True) as d:

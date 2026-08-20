@@ -1,25 +1,15 @@
-"""Per-dataset, per-training-strategy plots: x-axis = training-time sparsity
-(Support, avg. nonzero weights/class -- decreasing rightward, so "sparser"
-reads left-to-right), y-axis = mean explanation size, one line per heuristic
-strategy (k*(Act), k*(Wei), k*(Prod), grow_shrink). Lasso and group-lasso are
-kept as SEPARATE plots (not merged onto one axis) since they are distinct
-training-time mechanisms with their own sparsification curve -- dense is
-included as the shared reference point in each.
+"""Per-dataset, per-training-strategy plots: x = Support (decreasing
+rightward), y = mean explanation size, one line per heuristic + grow_shrink.
+Lasso and group-lasso get separate plots (distinct sparsification curves),
+each with dense as the shared reference point.
 
-The set of configs plotted per dataset/strategy is derived from whatever is
-actually present in the results CSV (split by name prefix: "grouplasso_lam*"
--> glasso, everything else -> lasso), not a hardcoded lambda list -- so this
-script never needs editing when train.py's F1-anchored --lasso-lam/
---group-lasso-lam grid changes.
+Configs plotted are derived from whatever's in the results CSV, not a
+hardcoded lambda list, so this never needs editing when train.py's grid
+changes.
 
-Two regimes, mirroring train.py/sweep.py:
-  * no-backbone: results/kstar_sweep.csv (k*/grow_shrink, from sweep.py)
-    joined against each dataset's own per-config results CSV (for Support) --
-    same two sources used to build the paper's Table 2.
-  * real-backbone: results/kstar_sweep_backbone.csv (k*/grow_shrink, from
-    sweep.py --backbone) joined against Support computed directly from the
-    cached TrainedCBM models (models/cub_backbone, models/celeba_backbone),
-    since that regime has no separate per-config results CSV.
+Two regimes: no-backbone joins results/kstar_sweep.csv against each
+dataset's per-config CSV; --backbone joins kstar_sweep_backbone.csv against
+Support computed directly from the cached TrainedCBM models.
 
 Usage:
     uv run python plot_kstar_sparsity.py

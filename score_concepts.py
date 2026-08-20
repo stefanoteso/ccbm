@@ -1,25 +1,10 @@
-"""Compute VLM-CBM-style zero-shot concept scores for a backbone dataset.
+"""Compute VLM-CBM-style zero-shot concept scores: CLIP cosine similarity
+between an image embedding and each concept phrase's text embedding, over a
+large ungrouped vocabulary (Q3). Reuses embed.py's already-extracted image
+features; only the text side is new.
 
-Unlike the rest of ccbm (a supervised probe trained to predict ground-truth
-concept annotations from CLIP features -- ``train.py --backbone``), VLM-CBMs
-(LF-CBM, VLG-CBM) skip concept supervision entirely: a concept's score for an
-image is just the CLIP cosine similarity between the image embedding and the
-CLIP text embedding of a natural-language concept description, over a large
-(hundreds of phrases), *ungrouped* concept vocabulary. This script computes
-that score matrix for an existing backbone dataset's already-extracted CLIP
-image features (``embed.py``) against a given concept vocabulary file (one
-phrase per line) -- no image re-encoding needed, since the image side of the
-CLIP embedding is shared between the supervised-probe and zero-shot-scoring
-regimes; only the text side is new.
-
-This is the Q3 (large vocabulary, weak supervision, uncoupled concepts) setup
-from MESSAGE.md: no one-hot group structure at all, unlike every other
-dataset in ccbm.data, which is exactly the point -- it stress-tests the
-Prop 2 trap in the regime with the least constraint on the adversary.
-
-Concept vocabularies: ``datasets/concept_vocabularies/{lfcbm,vlgcbm}_cub_filtered.txt``,
-recovered as-is from the LF-CBM/VLG-CBM releases (Oikarinen et al. 2023;
-Srivastava et al. 2024) -- see their respective repos for provenance.
+Vocabularies: datasets/concept_vocabularies/{lfcbm,vlgcbm,labo}_cub_filtered.txt,
+recovered from the original releases.
 
 Usage:
     uv run --extra features --extra cpu python score_concepts.py \\
@@ -47,17 +32,9 @@ def load_vocab(path: Path) -> list[str]:
 
 
 def encode_text(model: str, concepts: list[str], device: str, batch_size: int = 256) -> np.ndarray:
-    """CLIP text embeddings for a list of concept phrases, L2-normalized --
-    matching embed.py's image-side normalization, so a plain dot product with
-    image features is cosine similarity.
-
-    Encoded in chunks of `batch_size`, not all at once: a single forward pass
-    over LaBo's 10000-phrase vocabulary (vs. LF-CBM/VLG-CBM's few hundred)
-    holds every layer's activations for the whole batch simultaneously,
-    which is enough to exhaust RAM on a modest machine. Chunking bounds peak
-    memory to one batch's worth regardless of vocabulary size, at the cost of
-    `len(concepts) / batch_size` sequential forward passes instead of one --
-    cheap relative to a single large batch's memory footprint."""
+    """CLIP text embeddings, L2-normalized to match embed.py's image side (so
+    a dot product is cosine similarity). Chunked so a huge vocabulary
+    (LaBo's 10k phrases) doesn't hold every activation in RAM at once."""
     model_name, pretrained = _OPEN_CLIP_MODELS[model]
     net, _, _ = open_clip.create_model_and_transforms(model_name, pretrained=pretrained)
     tokenizer = open_clip.get_tokenizer(model_name)
