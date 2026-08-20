@@ -260,3 +260,22 @@ def test_pool_workers_are_pinned_to_a_single_thread(monkeypatch):
     for per_worker in counts:
         assert per_worker, "no BLAS/OpenMP runtime seen; test would be vacuous"
         assert set(per_worker) == {1}, f"worker not single-threaded: {per_worker}"
+
+
+# --- per-cell sample size ----------------------------------------------------
+def test_n_sample_override_applies_only_to_the_cells_that_declare_it():
+    """LaBo is certified over fewer instances than the other cells because its
+    10000-concept bottleneck makes grow_shrink ~24 min/instance. Every other
+    cell must be unaffected, and the override must be reachable from BOTH
+    consumers (sweep.py and kstar_cdf_vlm.py) so the two cannot report
+    different n for the same cell."""
+    from ccbm.cdf import N_SAMPLE, N_SAMPLE_OVERRIDES, n_sample_for
+
+    assert n_sample_for("labo_cub_filtered") < N_SAMPLE
+    for key in ("lfcbm_cub_filtered", "vlgcbm_cub_filtered", "cub", "celeba", "car"):
+        assert n_sample_for(key) == N_SAMPLE, f"{key} should not be overridden"
+    # the override keys must be real cells, or they silently do nothing
+    import kstar_cdf_vlm as q3
+
+    for key in N_SAMPLE_OVERRIDES:
+        assert key in q3.VOCABS, f"override key {key!r} matches no known vocabulary"

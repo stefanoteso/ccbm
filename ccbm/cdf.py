@@ -63,6 +63,26 @@ N_SAMPLE = 1000
 SEED = 0
 WORKERS = int(os.environ.get("WORKERS", "10"))
 
+# Cells too expensive to certify at N_SAMPLE, keyed by the cell's dataset/vocab
+# name. Lives here rather than in a driver so sweep.py and kstar_cdf_vlm.py
+# cannot disagree about how many instances a given cell was measured over.
+#
+# LaBo: 10000 concepts, with k* sitting at ~95% of that (9414-9765 over a
+# sample of 4 test instances). grow_shrink's shrink phase is one oracle call
+# per fixed concept, so that is ~9500 calls per seed, ~24 min/instance across
+# the three seeds -- against 0.4s for the k* binary search on the same
+# instance. At 1000 instances that is ~6.5h per config on 62 cores, and LaBo
+# has 6 cached configs. Because k* is so tightly concentrated there (a ~3%
+# spread), a 100-instance CDF is visually indistinguishable from a
+# 1000-instance one at a tenth of the cost. Every plot and CSV stamps its own
+# n, so the reduced sample is visible wherever the numbers are read.
+N_SAMPLE_OVERRIDES = {"labo_cub_filtered": 100}
+
+
+def n_sample_for(key: str) -> int:
+    """Instances to certify for cell `key` -- N_SAMPLE unless overridden."""
+    return N_SAMPLE_OVERRIDES.get(key, N_SAMPLE)
+
 # Elastic-net L1 fraction. 0.99 is the shared default of every mainstream
 # method that uses elastic net here (LF-CBM, VLG-CBM, PCBM, UCBM), so it is
 # fixed rather than calibrated; only lambda is searched.

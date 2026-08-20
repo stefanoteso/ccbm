@@ -41,7 +41,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ccbm.cdf import N_SAMPLE, per_instance_kstar, sample_idx
+from ccbm.cdf import N_SAMPLE, n_sample_for, per_instance_kstar, sample_idx
 from ccbm.data import DATASETS
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import DEFAULT_CLIP_MODEL, feature_path, load_features
@@ -320,7 +320,7 @@ def _weak_vlm_all(workers: int) -> dict[str, list[dict]]:
         f"{dataset}_{vocab}": _sweep_or_skip(
             name,
             lambda dataset=dataset, vocab=vocab, name=name: _sweep_weak_vlm(
-                name, dataset, vocab, model_dir_vlm(dataset, vocab), _N_SAMPLE,
+                name, dataset, vocab, model_dir_vlm(dataset, vocab), n_sample_for(vocab),
                 workers=workers,
             ),
         )

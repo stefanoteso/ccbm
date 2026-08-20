@@ -58,7 +58,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ccbm.cdf import OUT_DIR, load_lambda_cache, run_cell, sample_idx
+from ccbm.cdf import OUT_DIR, load_lambda_cache, n_sample_for, run_cell, sample_idx
 from ccbm.data import ensure_val_split
 from ccbm.features import DEFAULT_CLIP_MODEL
 
@@ -103,7 +103,7 @@ def run_vocab(vocab: str, refit: bool = False) -> None:
         return
     C_tr, y_tr, _C_va, _y_va, C_te, y_te = load_scores(vocab)
     k = C_te.shape[1]
-    idx = sample_idx(len(y_te))
+    idx = sample_idx(len(y_te), n_sample_for(vocab))
     print(f"  {vocab}: k={k} train={len(y_tr)} test={len(y_te)} (CDF over {len(idx)}), "
           f"score range [{C_te.min():.3f}, {C_te.max():.3f}]", flush=True)
     if C_te.min() < -1.0 or C_te.max() > 1.0:
