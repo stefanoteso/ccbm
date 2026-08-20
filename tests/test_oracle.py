@@ -190,3 +190,73 @@ def test_oracle_group_matches_brute_force_simplex():
             worst = margin if worst is None else min(worst, margin)
         assert res.worst_margin == pytest.approx(worst, rel=1e-6, abs=1e-6)
         assert res.is_weak_caxp == (worst >= 0)
+
+
+def _grow_shrink_linear_reference(W, b, y, c, l, u, groups=None, order=None):
+    """The pre-binary-search grow phase, verbatim, as a reference oracle for
+    test_grow_shrink_binary_grow_matches_the_linear_scan below."""
+    k = c.shape[0]
+    if order is None:
+        idx_order = list(range(k))
+    else:
+        seen = set(order)
+        idx_order = list(order) + [i for i in range(k) if i not in seen]
+
+    E = set()
+    if not oracle(E, W, b, y, c, l, u, groups).is_weak_caxp:
+        for i in idx_order:
+            E.add(i)
+            if oracle(E, W, b, y, c, l, u, groups).is_weak_caxp:
+                break
+        else:
+            raise RuntimeError("no weak CAXp")
+    for i in sorted(E):
+        candidate = E - {i}
+        if oracle(candidate, W, b, y, c, l, u, groups).is_weak_caxp:
+            E = candidate
+    return frozenset(E)
+
+
+def test_grow_shrink_binary_grow_matches_the_linear_scan():
+    """grow_shrink's grow phase binary-searches for the shortest valid prefix
+    of `order` instead of scanning it. Prefixes are nested and weak-CAXp
+    validity is monotone under superset, so both must land on the same prefix
+    -- and hence, after the same shrink phase, on the identical CAXp. Pinned
+    because this is a correctness-critical change to the core algorithm: an
+    off-by-one in the search would silently return a different (possibly
+    non-minimal, or unsound) explanation."""
+    rng = np.random.default_rng(0)
+    for trial in range(25):
+        k, m = int(rng.integers(3, 12)), int(rng.integers(2, 5))
+        W = rng.normal(0, 1, (m, k))
+        b = rng.normal(0, 0.5, m)
+        c = rng.uniform(0, 1, k)
+        l, u = np.zeros(k), np.ones(k)
+        y = int(np.argmax(W @ c + b))
+        orders = [None, list(rng.permutation(k)), list(rng.permutation(k))[: k // 2]]
+        for order in orders:
+            got = grow_shrink(W, b, y, c, l, u, order=order)
+            want = _grow_shrink_linear_reference(W, b, y, c, l, u, order=order)
+            assert got == want, f"trial {trial}, order={order}: {sorted(got)} != {sorted(want)}"
+
+
+def test_grow_shrink_binary_grow_matches_the_linear_scan_with_groups():
+    """Same equivalence, with simplex groups active -- the group clamp changes
+    the oracle's feasible region, so monotonicity has to hold there too."""
+    rng = np.random.default_rng(1)
+    groups = [np.array([0, 1, 2]), np.array([3, 4])]
+    k = 7
+    for _ in range(20):
+        m = int(rng.integers(2, 5))
+        W = rng.normal(0, 1, (m, k))
+        b = rng.normal(0, 0.5, m)
+        c = np.zeros(k)
+        for g in groups:
+            p = rng.dirichlet(np.ones(len(g)))
+            c[g] = p
+        c[5], c[6] = rng.uniform(0, 1, 2)
+        l, u = np.zeros(k), np.ones(k)
+        y = int(np.argmax(W @ c + b))
+        got = grow_shrink(W, b, y, c, l, u, groups=groups)
+        want = _grow_shrink_linear_reference(W, b, y, c, l, u, groups=groups)
+        assert got == want, f"{sorted(got)} != {sorted(want)}"

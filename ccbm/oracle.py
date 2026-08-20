@@ -183,6 +183,19 @@ def grow_shrink(
     full set is always a weak CAXp (fixing every concept reproduces c
     exactly), so grow is guaranteed to terminate. The result is a
     subset-minimal weak CAXp (a CAXp) under the given certificate.
+
+    The grow phase is a BINARY search, not a linear scan, and returns exactly
+    the set the scan would have. Growing along `idx_order` only ever asks
+    which is the shortest valid PREFIX of one fixed sequence, and those
+    prefixes are nested, so validity is monotone non-decreasing in prefix
+    length (fixing more concepts can only shrink the adversary's feasible
+    region -- the same fact ccbm.experiments.minimal_heuristic_k already
+    exploits for k*). Both find the minimal validating prefix length; the
+    scan needs one oracle call per concept it adds, the binary search
+    O(log k). This is what makes grow_shrink affordable on large concept
+    banks: on the LaBo vocabulary (k=10000, with k* at ~95% of it) the scan
+    spent ~9500 oracle calls per seed reaching a first valid set, roughly
+    half of grow_shrink's total cost there.
     """
     k = c.shape[0]
     if order is None:
@@ -193,15 +206,19 @@ def grow_shrink(
 
     E: set[int] = set()
     if not oracle(E, W, b, y, c, l, u, groups).is_weak_caxp:
-        for i in idx_order:
-            E.add(i)
-            if oracle(E, W, b, y, c, l, u, groups).is_weak_caxp:
-                break
-        else:
+        if not oracle(set(idx_order), W, b, y, c, l, u, groups).is_weak_caxp:
             raise RuntimeError(
                 "grow phase exhausted all concepts without reaching a weak CAXp; "
                 "check that y is truly argmax at c"
             )
+        lo, hi = 1, len(idx_order)  # hi is known valid by the check above
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if oracle(set(idx_order[:mid]), W, b, y, c, l, u, groups).is_weak_caxp:
+                hi = mid
+            else:
+                lo = mid + 1
+        E = set(idx_order[:lo])
 
     for i in sorted(E):
         candidate = E - {i}
