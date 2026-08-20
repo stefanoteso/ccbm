@@ -1,45 +1,16 @@
-"""Q3: k*/grow-shrink CDF plots for VLM-CBMs on CUB, over the three released
-concept vocabularies (LaBo, LF-CBM, VLG-CBM).
+"""Q3: k*/grow-shrink CDF plots for VLM-CBMs on CUB (LaBo / LF-CBM / VLG-CBM
+vocabularies).
 
-There is no representation axis here, deliberately. The concept activations
-ARE the zero-shot CLIP similarity scores -- cosine similarities between
-L2-normalized image and concept-text embeddings, i.e. points on the
-hypersphere -- exactly as the original methods use them. Mapping them through
-a sigmoid would only shrink C* from [-1,1] to [0,1], which is not the
-interesting comparison; the meaningful axis is the sparsification strategy:
-dense vs. lasso vs. elastic net (alpha=0.99, the value LF-CBM/VLG-CBM/PCBM all
-use) vs. per-concept group lasso.
+No representation axis: activations are the raw zero-shot CLIP cosine
+similarities, so the only axis is the sparsification strategy.
 
-C* = [-1,1]^k, for both the k* binary search and grow-shrink. This is the
-natural admissible set for cosine similarities: it is the exact range of the
-quantity, it needs no data to state, and it is a valid SUPERSET of what any
-image can actually produce -- verified on the stored scores, which live in
-[-0.073, 0.383] (LaBo, unstandardized). Being a superset it is sound but
-loose: a per-concept empirical box would be a tighter outer approximation and
-would yield smaller AXps. We use [-1,1] because it is the bound the
-architecture itself declares, independent of the data.
+C* = [-1,1] per concept -- the bound cosine similarity declares, not an
+empirical one fitted to the data. run_vocab asserts the scores lie inside it;
+a violation would make every certificate here unsound.
 
-Note this makes Q3 the regime where the "declared vs. merely-existing bound"
-distinction bites: LF-CBM et al. never record this range anywhere, so their
-own pipelines effectively certify against R^k. Plotting against [-1,1] is
-therefore GENEROUS to them -- it hands them a bound their implementations do
-not use.
-
-On group lasso and LaBo: neither is faithful to LaBo's own paper, which has
-no weight-space penalty at all (its sparsity is submodular per-class
-vocabulary pre-selection, applied before W is fit). Applying all four
-penalties uniformly across the three vocabularies is a deliberate
-cross-method comparison of sparsification strategies at fixed vocabulary, not
-a per-paper replication. Worth labelling as such in the paper.
-
-Lambdas come from results/cdf_lambdas.json; the cache key's dataset slot is
-the vocabulary name and the repr slot is the literal "sim".
-
-COMPUTE WARNING: LaBo's vocabulary is 5711 concepts after flattening (10000
-phrases, deduped, no clip-cutoff). Grow-shrink's shrink phase is O(|E|) oracle
-calls per instance, so this cell is orders of magnitude more expensive than
-LF-CBM's 306 or VLG-CBM's 424. Run lfcbm first to get a per-instance timing
-before launching labo.
+Lambdas come from results/cdf_lambdas.json (repr slot is the literal "sim").
+LaBo has ~10k concepts against a few hundred for the others, so it runs at a
+reduced sample size -- see ccbm.cdf.N_SAMPLE_OVERRIDES.
 
 Usage:
     uv run python kstar_cdf_vlm.py [vocab ...] [--refit]
