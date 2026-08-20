@@ -136,10 +136,8 @@ def test_larger_lambda_yields_sparser_or_equal_support():
 
 
 def test_group_lasso_zeros_noise_columns_before_informative_ones():
-    """The core property motivating this solver: with a large enough lam,
-    it should be the pure-noise concepts that get zeroed out first, not the
-    informative ones -- i.e. it's doing something sensible, not just
-    shrinking everything uniformly."""
+    """With a large enough lam, noise concepts get zeroed before
+    informative ones -- not just uniform shrinkage."""
     rng = np.random.default_rng(4)
     n, k, m = 300, 8, 3
     informative = rng.normal(size=(n, 2)) * 3  # strong signal
@@ -155,12 +153,9 @@ def test_group_lasso_zeros_noise_columns_before_informative_ones():
 
 
 def test_fista_matches_cvxpy_optimum():
-    """Cross-check the hand-written FISTA solver against cvxpy, a general
-    convex solver, on the SAME group-lasso multinomial problem. cvxpy can't
-    scale to the CUB-size problem (200 classes) that FISTA is used for in the
-    experiments, so it serves as a small-scale reference oracle only: it
-    confirms FISTA converges to the true optimum (objective value and support
-    pattern), which the monotonicity test alone does not."""
+    """Cross-check FISTA against cvxpy on the same small problem (cvxpy
+    doesn't scale to CUB-size). Confirms the true optimum, not just
+    monotonicity."""
     cp = pytest.importorskip("cvxpy")
 
     rng = np.random.default_rng(7)
@@ -197,20 +192,10 @@ def test_fista_matches_cvxpy_optimum():
 
 
 def test_lasso_matches_sklearn_saga():
-    """Cross-check fit_lasso_multinomial (FISTA, this module's mean-loss +
-    lam * ||W||_1 convention) against sklearn's own SAGA solver
-    (LogisticRegression(solver="saga", l1_ratio=1.0)) on the exact same
-    underlying multinomial-L1 objective -- answering directly whether the
-    solver swap in train.py (SAGA -> FISTA, see ccbm.group_lasso's module
-    docstring) changed what problem gets solved, as opposed to just
-    changing lambda's scale (which it also does, deliberately).
-
-    sklearn's objective is C * sum_i loss_i(w) + ||w||_1 -- UNNORMALIZED by
-    n, unlike this module's mean_loss + lam * penalty -- so the equivalent
-    lam is 1/(C*n), not 1/C. This is exactly why train.py's LASSO_SCAN_GRID
-    needed recalibrating by roughly a factor of n after the solver switch:
-    a scale difference in how lambda is parametrized, not a disagreement
-    about the optimum."""
+    """Cross-check fit_lasso_multinomial (FISTA) against sklearn SAGA on the
+    same objective, confirming the FISTA solver swap changed only lambda's
+    scale (equivalent lam is 1/(C*n), not 1/C -- sklearn's loss is
+    unnormalized by n), not what problem gets solved."""
     rng = np.random.default_rng(0)
     n, k, m = 400, 10, 4
     C = rng.normal(size=(n, k))
@@ -237,10 +222,8 @@ def test_lasso_matches_sklearn_saga():
 
 # --- Lipschitz bound (_spectral_norm_sq) -------------------------------------
 def test_spectral_norm_sq_matches_the_full_eigendecomposition():
-    """_spectral_norm_sq reads only the top of the spectrum via Lanczos above
-    _LANCZOS_MIN_COLS columns. It must agree with the dense
-    eigvalsh(A.T @ A)[-1] it replaced: the value sets FISTA's step size, so a
-    wrong (too small) L would silently break the convergence guarantee."""
+    """Must agree with the dense eigvalsh it replaced: L sets FISTA's step
+    size, and a too-small L breaks the convergence guarantee."""
     rng = np.random.default_rng(0)
     for n, k in [(200, 8), (400, 20), (2000, 1500), (3000, 2048)]:
         A = rng.normal(0, 1, (n, k))
@@ -258,9 +241,7 @@ def test_spectral_norm_sq_handles_degenerate_shapes():
 
 
 def test_spectral_norm_sq_is_deterministic():
-    """svds seeds Lanczos randomly unless given v0. The step size 1/L
-    determines the whole FISTA trajectory, so a random start would make every
-    cached fit -- and results/cdf_lambdas.json -- irreproducible between runs
-    (ccbm.cdf's docstring promises the cache regenerates identically)."""
+    """svds seeds Lanczos randomly unless given v0; a random start would
+    make every cached fit irreproducible, since 1/L sets FISTA's step."""
     A = np.random.default_rng(2).normal(0, 1, (3000, 2048))
     assert len({_spectral_norm_sq(A) for _ in range(5)}) == 1

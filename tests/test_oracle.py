@@ -102,11 +102,10 @@ def _brute_force_simplex_contrib(a, remaining):
 
 
 def test_bounded_simplex_spreads_budget_across_multiple_coordinates():
-    """The pure-vertex case (test_oracle_group_matches_brute_force_simplex)
-    only exercises putting all mass on one coordinate. Here the per-coordinate
-    capacity is too small for that, forcing the greedy to spread the budget
-    across multiple coordinates -- verified against a brute-force grid search
-    over the (2D, since sum is fixed) feasible region."""
+    """Forces the greedy to spread budget across multiple coordinates (too
+    small a per-coordinate capacity for one), unlike the pure-vertex case in
+    test_oracle_group_matches_brute_force_simplex. Checked against a
+    brute-force grid search."""
     a = np.array([1.0, 2.0, 3.0])
     lo = np.array([0.0, 0.0, 0.0])
     hi = np.array([0.3, 0.3, 0.3])
@@ -130,11 +129,9 @@ def test_bounded_simplex_spreads_budget_across_multiple_coordinates():
 
 
 def test_grow_shrink_partial_order_does_not_crash():
-    """Regression test (found by an independent Opus code review): passing a
-    heuristic-selected subset as `order` used to raise RuntimeError if that
-    subset alone never reached a weak CAXp, even though the docstring
-    invites using `order` as an initializer, not a mandate to only try those
-    concepts."""
+    """Regression: `order` used to raise RuntimeError if the subset alone
+    never reached a weak CAXp, even though it's an initializer, not a
+    mandate to only try those concepts."""
     rng = np.random.default_rng(6)
     m, k = 4, 10
     W = rng.normal(size=(m, k))
@@ -218,13 +215,9 @@ def _grow_shrink_linear_reference(W, b, y, c, l, u, groups=None, order=None):
 
 
 def test_grow_shrink_binary_grow_matches_the_linear_scan():
-    """grow_shrink's grow phase binary-searches for the shortest valid prefix
-    of `order` instead of scanning it. Prefixes are nested and weak-CAXp
-    validity is monotone under superset, so both must land on the same prefix
-    -- and hence, after the same shrink phase, on the identical CAXp. Pinned
-    because this is a correctness-critical change to the core algorithm: an
-    off-by-one in the search would silently return a different (possibly
-    non-minimal, or unsound) explanation."""
+    """Binary search and linear scan must find the same prefix (validity is
+    monotone under superset) and hence the identical CAXp after shrink. An
+    off-by-one here would silently return a wrong explanation."""
     rng = np.random.default_rng(0)
     for trial in range(25):
         k, m = int(rng.integers(3, 12)), int(rng.integers(2, 5))

@@ -241,13 +241,10 @@ def _worker_thread_counts(_):
 
 
 def test_pool_workers_are_pinned_to_a_single_thread(monkeypatch):
-    """Every ProcessPoolExecutor here runs `workers` processes that are each
-    only single-job parallel, so each MUST stay single-threaded internally:
-    workers x (core-wide BLAS/OpenMP pool) oversubscribes badly enough to
-    hang the machine (64 workers x 6 OpenMP threads on 64 cores did exactly
-    that). The scripts' top-of-file os.environ.setdefault does not prevent
-    it -- setdefault respects a value the environment already exports, which
-    is the case this pins."""
+    """Each pool worker must stay single-threaded, or workers x core-wide
+    BLAS/OpenMP oversubscribes badly enough to hang the machine. The
+    scripts' setdefault alone doesn't prevent this if the environment
+    already exports a thread-count var."""
     from concurrent.futures import ProcessPoolExecutor
 
     from ccbm.parallel import init_single_threaded_worker
@@ -264,11 +261,9 @@ def test_pool_workers_are_pinned_to_a_single_thread(monkeypatch):
 
 # --- per-cell sample size ----------------------------------------------------
 def test_n_sample_override_applies_only_to_the_cells_that_declare_it():
-    """LaBo is certified over fewer instances than the other cells because its
-    10000-concept bottleneck makes grow_shrink ~24 min/instance. Every other
-    cell must be unaffected, and the override must be reachable from BOTH
-    consumers (sweep.py and kstar_cdf_vlm.py) so the two cannot report
-    different n for the same cell."""
+    """LaBo runs at a reduced sample size; every other cell must be
+    unaffected, and the override must be reachable from both consumers
+    (sweep.py and kstar_cdf_vlm.py) so they can't disagree."""
     from ccbm.cdf import N_SAMPLE, N_SAMPLE_OVERRIDES, n_sample_for
 
     assert n_sample_for("labo_cub_filtered") < N_SAMPLE
