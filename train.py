@@ -1,43 +1,17 @@
-"""Fit the (dense/L1-sparse/group-lasso) linear inference layer f, either
-directly on ground-truth concept annotations (--no backbone, the default) or
-on top of a concept probe over precomputed frozen CLIP features
-(--backbone; run embed.py first).
+"""Fit the linear inference layer, on ground-truth concepts (default) or on
+a concept probe over frozen CLIP features (--backbone; run embed.py first).
 
-Datasets: every key in ccbm.data.DATASETS supports no-backbone (cub, celeba,
-derm7pt, wbcatt, and the UCI sets car/mushroom/nursery); --backbone is
-further restricted to ccbm.data.BACKBONE_DATASETS (cub, celeba, derm7pt,
-wbcatt -- the image-based ones, since it needs embed.py's CLIP features).
+CelebA has no attribute groups (binary target, 39 independent concepts), so
+no group-lasso sweep there. --vlm-vocab vocabularies ARE swept though --
+group-lasso zeros a concept across all classes, which is non-degenerate for
+CUB's 200-way target even without one-hot structure.
 
-CUB/derm7pt/wbcatt/the UCI sets have one-hot-grouped attributes, so both
-per-class L1 and group-lasso variants apply. CelebA predicts "Male"
-(hardwired as ccbm.data.load_celeba's default `target` -- the only attribute
-anything in this codebase predicts from it) from the other 39 independent
-(ungrouped) attributes: no groups, so no group-lasso sweep.
+Lambda grids are auto-picked (_pick_lam) against the current training data
+unless --lasso-lam/--group-lasso-lam is given explicitly.
 
-Note that ccbm.group_lasso's "group" is a concept's weight column *across
-all classes*, not the one-hot attribute grouping above -- it never reads
-attribute_groups at all (see its module docstring). So --vlm-vocab's
-concept banks (score_concepts.py's zero-shot CLIP scores: ungrouped by
-construction, like CelebA) are NOT skipped the way CelebA is: unlike
-CelebA's binary (2-class) target, CUB is 200-way multiclass, so group-lasso
-there is a genuinely non-degenerate lever (zeroing a concept for all 200
-classes at once) even though the vocabulary itself has no one-hot
-structure -- see _pick_lam's need_glasso below.
-
-Unless --lasso-lam/--group-lasso-lam is given explicitly, the lambda grid for
-each is auto-picked (_pick_lam) via an inline F1-degradation anchor search
-(pick_sparsity_anchors below), run against the current training data -- so
-the grid tracks the actual model being trained instead of a hardcoded
-constant that can quietly go stale.
-
-The two regimes differ in what they cache and report (model dirs and CSV
-paths both follow the same ${dataset}_${no_backbone|backbone} convention --
-see ccbm.paths.model_dir/csv_path):
-  * no-backbone caches (W, b) tuples under models/<dataset>_no_backbone/ and
-    writes label F1 / Support / Footprint to results/<dataset>_no_backbone.csv
-    -- the paper's no-backbone table + the models sweep.py reads.
-  * with-backbone caches TrainedCBM models under models/<dataset>_backbone/
-    and prints concept F1.
+no-backbone caches (W, b) under models/<dataset>_no_backbone/ and writes
+results/<dataset>_no_backbone.csv; --backbone caches a TrainedCBM under
+models/<dataset>_backbone/.
 
 Usage:
     uv run python train.py --dataset cub
@@ -50,18 +24,10 @@ from __future__ import annotations
 
 import os
 
-# Force single-threaded BLAS *before* numpy is imported anywhere (BLAS
-# libraries read these once, at first use). _pick_lam below runs up to
-# `--workers` fits CONCURRENTLY via ProcessPoolExecutor; each fit is only
-# single-instruction-stream parallel (one job per process), but numpy's
-# underlying BLAS (OpenBLAS/MKL) defaults to grabbing every visible core for
-# each individual matmul. Left unset, N worker processes each spawn their
-# own C-core-wide BLAS thread pool -- e.g. 17 jobs x 64 threads on a 64-core
-# machine -- causing catastrophic oversubscription/thrashing that can look
-# like a hang (this is what actually produced a real KeyboardInterrupt-
-# during-_pick_lam report on a 64-core/GPU machine, not a code exception).
-# setdefault, not overwrite: respects an explicit override from the caller's
-# own environment.
+# Force single-threaded BLAS before numpy is imported (read once, at import).
+# _pick_lam runs up to `--workers` fits concurrently; without this, each
+# worker's BLAS grabs every core too, causing oversubscription. setdefault,
+# not overwrite: respects an explicit override from the caller's environment.
 for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
 
@@ -84,25 +50,15 @@ from ccbm.parallel import init_single_threaded_worker
 from ccbm.paths import csv_path, model_dir, model_dir_vlm
 from ccbm.vlm import fit_weak_probe
 
-# Cap on epochs/iterations for the anchor-search SCAN specifically (see
-# _fit_and_eval/_pick_lam below), deliberately much smaller than train.py's
-# own --max-iter (a genuine convergence cap for the FINAL, reported/cached
-# fit): the scan only needs a rough F1/support ranking across many
-# candidates to pick anchors, not converged models, so running every
-# candidate to the full --max-iter (as before) wasted most of the scan's
-# cost on precision nobody uses.
+# Anchor-search scan cap -- much smaller than --max-iter, since the scan
+# only needs a rough F1/support ranking, not converged models.
 _SCAN_MAX_ITER = 200
 
 
 def _dense_log_grid(lo: float, hi: float, n: int = 20, mid_bias: float = 1.6) -> list[float]:
     """`n` points spanning [lo, hi], log-spaced but denser toward the middle
-    of the log range (mid_bias > 1 concentrates points there). The F1-vs-
-    lambda transition is often a narrow, steep region somewhere in the
-    middle of a wide sweep (weak lambda: dense-like F1; strong lambda:
-    collapsed) -- a plain geomspace can straddle that region with a gap on
-    both sides, which is exactly what starved pick_sparsity_anchors's
-    target-snapping of the CUB weak-vlm sweep (only 1-2 distinct non-
-    collapsed anchors surviving dedup)."""
+    (mid_bias > 1) -- a plain geomspace can straddle the narrow F1-collapse
+    region and starve pick_sparsity_anchors of distinct targets."""
     u = np.linspace(-1.0, 1.0, n)
     warped = np.sign(u) * np.abs(u) ** mid_bias
     log_lo, log_hi = np.log(lo), np.log(hi)
@@ -110,12 +66,8 @@ def _dense_log_grid(lo: float, hi: float, n: int = 20, mid_bias: float = 1.6) ->
     return sorted(np.exp(log_mid + warped * half_span).tolist())
 
 
-# Seed lambda for _find_collapse_bracket's per-run adaptive search (below):
-# deliberately far below any collapse point ever observed (empirically,
-# across datasets/regimes, collapse ranges from ~1e-4 (CUB weak-vlm, noisy
-# ungrouped zero-shot CLIP scores) to ~1e-2 (CUB ground-truth) for Lasso,
-# and from ~1e-3 to ~0.1-ish for group-lasso) -- just needs to be safely
-# "still dense" so the search's first step is informative.
+# Seed lambda for _find_collapse_bracket: far below any observed collapse
+# point, just needs to be safely "still dense".
 _LASSO_SEED_LAM = 1e-7
 _GLASSO_SEED_LAM = 1e-6
 
@@ -163,10 +115,8 @@ def _fit_and_eval(
     y_te: np.ndarray,
     args: argparse.Namespace,
 ) -> tuple[float, float]:
-    """Module-level (not a closure) so it's picklable for ProcessPoolExecutor
-    -- used by _pick_lam to fit every anchor-search candidate in parallel.
-    Uses _SCAN_MAX_ITER, not args.max_iter: only the relative F1/support
-    ranking across candidates matters here, not a converged model."""
+    """Module-level, not a closure, so it's picklable for ProcessPoolExecutor.
+    Uses _SCAN_MAX_ITER: only the relative ranking matters here."""
     W, b = fit_layer(kind, lam, C_tr, y_tr, args, max_iter=_SCAN_MAX_ITER)
     f1 = label_f1(y_te, np.argmax(C_te @ W.T + b, axis=1))
     support = float(np.mean(np.sum(W != 0, axis=1)))
@@ -184,41 +134,19 @@ def _find_collapse_bracket(
     growth: float = 3.0,
     max_steps: int = 30,
 ) -> tuple[float, float]:
-    """Exponential search from `lam0` (x`growth` each step, so `lam0` must be
-    small enough that the fit is still essentially unpenalized -- see the
-    _LASSO_SEED_LAM/_GLASSO_SEED_LAM seeds) for the lambda range bracketing
-    THIS training run's whole sparsification transition. Returns (lo, hi):
-    `lo` is the first lambda tried where support has visibly started
-    dropping (<0.95x the near-lam0 baseline support) -- NOT lam0 itself,
-    which would leave most of a wide search range wasted below where
-    anything happens; `hi` is the first lambda where support hits exactly
-    zero (every weight zeroed -- a plain constant predictor).
+    """Exponential search from `lam0` (x`growth` each step) for the lambda
+    range bracketing this run's sparsification transition. Returns (lo, hi):
+    `lo` is the first lambda where support visibly starts dropping
+    (<0.95x baseline), `hi` is the first where it hits exactly zero.
 
-    Both ends are found from the SAME exponential walk (no extra fits):
-    tracking only the walk's last two steps (as an earlier version of this
-    function did) anchors `hi` correctly but leaves `lo` one exponential
-    step below `hi` regardless of how much EARLIER the real, gradual
-    degradation actually started -- e.g. on small UCI sets, support was already
-    falling by lam~0.01 while collapse (support==0) didn't hit until
-    lam~0.4, a 40x-wide real transition that a last-two-steps bracket would
-    have missed almost entirely, again starving pick_sparsity_anchors of
-    distinct targets to snap to.
+    Both ends come from one walk -- tracking only the last two steps anchors
+    `hi` but can leave `lo` far too close to it if the real degradation
+    started much earlier.
 
-    Threshold is on SUPPORT, not F1: macro F1's chance-level floor depends
-    on the dataset's class count/imbalance (e.g. ~0.5 on a 2-class UCI set),
-    so a fixed F1-ratio threshold either never triggers on some datasets or
-    triggers too early on others -- support is the actual, dataset-
-    independent quantity this search cares about.
-
-    Needed because the collapse THRESHOLD (in lambda) varies by orders of
-    magnitude across datasets/regimes under FISTA (e.g. ~30-100x between
-    CUB's ground-truth concepts and its zero-shot-CLIP weak-vlm scores) --
-    no single fixed absolute lambda range has good resolution in the right
-    place for both, which is exactly what starved the old fixed-grid scan
-    down to only 1-2 genuinely distinct anchors on some datasets.
-    Sequential (each step depends on the last), but cheap: every fit is
-    capped at _SCAN_MAX_ITER, and it terminates in ~10-15 steps in
-    practice."""
+    Threshold is on SUPPORT, not F1: F1's chance floor depends on class
+    count/imbalance, support doesn't. Sequential but cheap: ~10-15 steps in
+    practice, each capped at _SCAN_MAX_ITER.
+    """
     lam = lam0
     trace: list[tuple[float, float]] = []  # (lam, support), lam0 first
     for _ in range(max_steps):
@@ -243,11 +171,9 @@ def pick_sparsity_anchors(
     targets: tuple[float, ...] = (0.99, 0.95, 0.90, 0.80, 0.70, 0.60, 0.50),
     collapse_frac: float = 0.5,
 ) -> list[tuple[float, float, float]]:
-    """Given an already-scanned [(param, f1, support), ...] list, pick
-    anchors by F1 degradation relative to `dense_f1`: the point closest to
-    each target fraction of dense_f1, plus the sparsest point that hasn't
-    yet collapsed below `collapse_frac` of dense_f1, deduplicated by
-    (rounded) support and sorted densest -> sparsest."""
+    """From a scanned [(param, f1, support), ...] list, pick the point
+    closest to each target fraction of dense_f1, plus the sparsest point
+    still above collapse_frac. Deduped by rounded support, densest first."""
     candidates: list[tuple[float, float, float]] = []
     for t in targets:
         target_f1 = t * dense_f1
@@ -281,28 +207,18 @@ def _pick_lam(
     args: argparse.Namespace,
 ) -> tuple[list[float], list[float]]:
     """Auto-pick the Lasso/group-lasso lambda grid via an F1-degradation
-    anchor search (pick_sparsity_anchors above), run inline against the
-    CURRENT training setup -- so the grid can't silently go stale relative
-    to upstream training-detail changes (features, probe, dataset
-    revisions). Only scans whichever of --lasso-lam/--group-lasso-lam wasn't
-    given explicitly (an explicit value is always respected as-is).
+    anchor search, run against the CURRENT training data so it can't go
+    stale. Only scans whichever of --lasso-lam/--group-lasso-lam wasn't
+    given explicitly.
 
-    group-lasso is skipped only for datasets with no attribute groups AND a
-    binary (2-class) target -- currently just CelebA, where group-lasso's
-    per-concept "group across all classes" collapses to a single class-vs-
-    class weight pair and is redundant with plain Lasso. It is NOT skipped
-    for --vlm-vocab (weak-vlm) runs despite their vocabulary being ungrouped
-    too: ccbm.group_lasso never reads attribute_groups (see its module
-    docstring -- the group is always "one concept's weight column across
-    ALL classes"), and CUB (the only --vlm-vocab dataset so far) is 200-way
-    multiclass, so the penalty is fully non-degenerate there.
+    group-lasso is skipped only for CelebA (no groups + binary target, so it
+    collapses to plain Lasso) -- not for --vlm-vocab, whose CUB target is
+    200-way, making the penalty non-degenerate despite the vocabulary being
+    ungrouped.
 
-    First locates each axis's collapse bracket (_find_collapse_bracket,
-    sequential but cheap), THEN dispatches the fine 20-point grid inside
-    that per-run bracket to a shared process pool at once (args.workers
-    processes) -- each fit is single-threaded sklearn/FISTA, so a
-    sequential scan of the fine grid would leave the rest of a many-core
-    machine idle."""
+    Locates each axis's collapse bracket sequentially, then fits the fine
+    grid across args.workers processes at once.
+    """
     need_lasso = args.lasso_lam is None
     need_glasso = args.group_lasso_lam is None and (bool(groups) or args.vlm_vocab is not None)
     lasso_lam = args.lasso_lam
@@ -310,20 +226,10 @@ def _pick_lam(
     if not (need_lasso or need_glasso):
         return lasso_lam, glasso_lam
 
-    # The bracket search below is inherently sequential (each step's lambda
-    # depends on the previous step's result), so unlike the fine-grid scan
-    # further down it can't be parallelized across args.workers processes.
-    # But nothing else is running while it does -- train.py forces every
-    # BLAS call to 1 thread process-wide (see the top of this file) purely
-    # to avoid oversubscription once the ProcessPoolExecutor below starts N
-    # concurrent fits; during this single-fit sequential phase that's just
-    # (up to args.workers - 1) idle cores for no reason, most visible on a
-    # many-core machine fitting a large concept vocabulary (e.g. LaBo's
-    # 5711 concepts), where each sequential fit is the opposite of "cheap".
-    # threadpoolctl (not the OMP_NUM_THREADS env var, which BLAS reads only
-    # once at process start) can raise the limit at runtime for exactly this
-    # block, then restores it on __exit__ -- BEFORE the ProcessPoolExecutor
-    # below forks, so its workers still inherit the correct 1-thread limit.
+    # The bracket search is sequential, so nothing else is running to be
+    # oversubscribed -- raise BLAS threads for it via threadpoolctl (not the
+    # env var, which only takes effect at process start). Restores to 1 on
+    # __exit__, before the ProcessPoolExecutor below forks.
     with threadpoolctl.threadpool_limits(limits=args.workers):
         dense_f1, _ = _fit_and_eval("dense", 1.0, C_tr, y_tr, C_te, y_te, args)
         print(f"  auto-anchor search: dense F1={dense_f1:.4f}", flush=True)
@@ -397,10 +303,8 @@ def _fit_or_load_wb(
 def _print_split_summary(
     train_n: int, test_n: int, n_concepts: int, class_names: list[str], y_tr: np.ndarray
 ) -> None:
-    """Uniform data-summary line for both regimes: same fields regardless of
-    dataset, plus a train positive rate when the target is binary (data-
-    driven, not a per-dataset special case -- true for CelebA/Car/Mushroom,
-    skipped for the multi-class sets)."""
+    """Uniform data-summary line; adds a positive rate when the target is
+    binary (detected from the data, not a per-dataset special case)."""
     msg = f"train={train_n}, test={test_n}, concepts={n_concepts}, classes={len(class_names)}"
     if len(class_names) == 2:
         msg += f", train positive rate={float(np.mean(y_tr)):.3f}"
@@ -408,16 +312,9 @@ def _print_split_summary(
 
 
 def _load_backbone(args: argparse.Namespace):
-    """--backbone data loading: CLIP features -> (cached or fit) concept
-    probe -> soft concept predictions C. Returns everything _train's shared
-    fit loop needs, plus `probe`/`class_names`/`attribute_names` for
-    wrapping each fitted (W, b) into a TrainedCBM.
-
-    The features .npz (embed.py) shares ccbm.data.Data's schema (features,
-    concept_labels, labels, split), so this is dataset-agnostic except for
-    groups/class_names/attribute_names, which are re-read from the loader
-    (cheap metadata, and keeps them from drifting relative to whatever's in
-    the .npz)."""
+    """--backbone loading: CLIP features -> concept probe -> soft concept
+    predictions C. groups/class_names/attribute_names are re-read from the
+    loader rather than the .npz, to avoid drift."""
     feat = load_features(feature_path(args.dataset))
     loader, default_root = _DATASETS[args.dataset]
     data = loader(default_root)
@@ -458,12 +355,8 @@ def _load_backbone(args: argparse.Namespace):
 
 
 def _load_weak_vlm(args: argparse.Namespace):
-    """--vlm-vocab data loading: precomputed zero-shot CLIP concept scores
-    (score_concepts.py), calibrated into [0,1] via ccbm.vlm's clip+rescale
-    (train-split per-concept min/max, clipped so out-of-range test scores
-    stay sound). No probe is fit -- the score IS the concept prediction,
-    already precomputed -- and no groups (VLM-CBM concept banks are
-    ungrouped by construction, see MESSAGE.md's Q3)."""
+    """--vlm-vocab loading: score_concepts.py's precomputed CLIP scores,
+    calibrated into [0,1]. No probe fit, no groups."""
     scores_path = Path(
         f"features/{args.dataset}_{DEFAULT_CLIP_MODEL.lower()}_{args.vlm_vocab}_scores.npz"
     )
@@ -504,10 +397,7 @@ def _load_weak_vlm(args: argparse.Namespace):
 
 
 def _load_no_backbone(args: argparse.Namespace):
-    """no-backbone data loading: ground-truth concept annotations directly,
-    no probe. Returns everything _train's shared fit loop needs, plus the
-    results-CSV path (results/<dataset>_no_backbone.csv by default; backbone
-    caches models but writes no CSV)."""
+    """no-backbone loading: ground-truth concepts directly, no probe."""
     loader, default_root = _DATASETS[args.dataset]
     data = loader(default_root)
     is_train, is_test = data.split == 0, data.split == 2
@@ -521,10 +411,8 @@ def _load_no_backbone(args: argparse.Namespace):
 
 
 def _train(args: argparse.Namespace) -> None:
-    """Shared driver for both regimes (args.backbone flag): load data, then
-    fit dense + the auto-picked (or explicit) Lasso/group-lasso sweep,
-    caching each config's model and reporting label F1 / support -- with
-    each regime's own cache payload and reporting (CSV vs TrainedCBM)."""
+    """Shared driver: load data, fit dense + the Lasso/group-lasso sweep,
+    cache each config and report label F1/support."""
     if args.backbone:
         loader = _load_weak_vlm if args.vlm_vocab else _load_backbone
         C_tr, C_te, y_tr, y_te, groups, cache_dir, probe, class_names, attribute_names = (
