@@ -1,15 +1,6 @@
-"""TrainedCBM: the minimal interface certify.py/oracle.py/heuristics.py need
-from *any* linear CBM, regardless of how it was trained (CUB or CelebA, real
-backbone or ground-truth concepts).
-
-Required attributes/methods, by convention (no formal Protocol class -- duck
-typing keeps this simple, and future adapters for LF-CBM/VLG-CBM just need to
-expose the same shape):
-    .W, .b             -- linear inference layer, W: (m, k), b: (m,)
-    .concept_groups    -- list[np.ndarray] of one-hot concept index groups (or [])
-    .concepts(z)       -- backbone feature(s) -> concept logits, (k,) or (N, k)
-    .predict(c)        -- concept logits -> predicted class index
-    .predict_batch(C)  -- batched concept logits (N, k) -> class indices (N,)
+"""TrainedCBM: what certify/oracle/heuristics need from any linear CBM,
+however it was trained. Duck-typed, no Protocol -- a new adapter just has to
+expose .W/.b, .concept_groups, .concepts(z), .predict(c), .predict_batch(C).
 """
 
 from __future__ import annotations

@@ -1,23 +1,14 @@
-"""Weak-supervision (VLM-CBM-style) concept representation for train.py's
---vlm-vocab regime: zero-shot CLIP cosine-similarity scores (score_concepts.py),
-calibrated into [0,1] so the oracle/certify machinery (which assumes a [0,1]
-box everywhere else) still applies to them.
+"""Weak-supervision concept representation for train.py's --vlm-vocab regime:
+score_concepts.py's zero-shot CLIP similarities, calibrated into [0,1] so the
+usual oracle machinery applies.
 
-No probe is FIT here in the sklearn sense: the "concept prediction" is
-already exactly what score_concepts.py saved (image-embedding . text-
-embedding, a deterministic function of the frozen CLIP embedding shared with
-every other --backbone regime). The only free choice is how to map those
-raw, narrow-band (empirically ~0.15-0.35) cosine similarities into [0,1]: a
-per-concept train-split min/max rescale, CLIPPED (not just rescaled) so a
-test-time score outside the train-observed range still lands in [0,1]
-rather than silently violating the bound -- soundness must not depend on the
-test distribution matching train.
+Nothing is FIT here -- the scores are already a deterministic function of the
+frozen embedding. The only choice is the mapping into [0,1]: a per-concept
+train-split min/max rescale, CLIPPED so a test score outside the train range
+still lands in bounds. Soundness must not depend on test matching train.
 
-This regime is deliberately ungrouped (no one-hot structure at all): VLM-CBM
-concept vocabularies (LF-CBM/VLG-CBM) are characteristically ungrouped, which
-is the point of this experiment (MESSAGE.md's Q3) -- the cleanest stress test
-of the Prop 2 trap, since there's no simplex structure left anywhere to
-constrain the adversary.
+Deliberately ungrouped, like the real VLM-CBM vocabularies: no simplex
+structure anywhere to constrain the adversary.
 """
 
 from __future__ import annotations
@@ -53,6 +44,7 @@ class WeakConceptProbe:
         return np.clip((raw_scores - self.lo) / span, 0.0, 1.0)
 
     def logits(self, Z: np.ndarray) -> np.ndarray:
+        """Deliberately unsupported -- fail loudly rather than silently."""
         raise NotImplementedError(
             "WeakConceptProbe was calibrated from score_concepts.py's precomputed "
             "scores, not fit from CLIP features -- it cannot score a new image "

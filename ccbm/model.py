@@ -1,20 +1,11 @@
-"""Concept probe and inference layer, both linear and fit with sklearn on
-frozen (cached) backbone features. No deep-learning framework needed here.
+"""Concept probe and inference layer, both linear, fit with sklearn on frozen
+backbone features.
 
-Concept representation is uniform: every concept is a probability in [0, 1],
-matching ccbm.oracle's certificate (a box on ungrouped concepts, a
-probability simplex on each one-hot group):
-  - ungrouped concepts are sigmoid(logit) -- an independent probability per
-    concept, box-constrained to [0, 1];
-  - each one-hot group (e.g. CUB's "has_bill_shape::*") is fit as a single
-    multinomial (softmax) classifier over the group's members, so its
-    predicted values are probabilities that sum to 1 across the group by
-    construction -- consistent with the oracle's simplex constraint on the
-    *same* quantity for both observed and counterfactual values.
-Both representations are bounded and match what the observed c and the
-counterfactual c' are constrained to, so the inference layer W is trained
-and queried on the same probability-valued features throughout, rather than
-a mix of raw logits (ungrouped) and probabilities (grouped).
+Every concept is a probability in [0, 1], matching ccbm.oracle's certificate:
+ungrouped concepts are sigmoid, each one-hot group is one softmax so its
+values sum to 1 by construction. Keeping both bounded means W is trained and
+queried on the same quantity the oracle constrains -- not a mix of raw logits
+and probabilities.
 """
 
 from __future__ import annotations
@@ -36,11 +27,8 @@ class ConceptProbe:
     group_classifiers: list[LogisticRegression | None] = field(default_factory=list)
 
     def logits(self, Z: np.ndarray) -> np.ndarray:
-        """Returns (k,) for a single instance or (N, k) for a batch: sigmoid
-        probabilities at ungrouped indices, softmax probabilities (summing to
-        1 within each group) at grouped indices. Name kept for backward
-        compatibility (callers/tests refer to it throughout); it has returned
-        probabilities, not raw logits, since both branches were unified."""
+        """(k,) or (N, k) PROBABILITIES -- sigmoid at ungrouped indices,
+        softmax within each group. Despite the name: not raw logits."""
         Z2d = Z[None, :] if Z.ndim == 1 else Z
         out = np.zeros((Z2d.shape[0], self.k), dtype=np.float64)
         if self.ungrouped_idx.size:
@@ -58,15 +46,9 @@ class ConceptProbe:
         return out[0] if Z.ndim == 1 else out
 
     def raw_activations(self, Z: np.ndarray) -> np.ndarray:
-        """Like .logits() but returns the raw pre-squashing affine scores
-        instead of sigmoid/softmax probabilities: unbounded logits for
-        ungrouped concepts, unbounded per-class decision-function scores for
-        grouped ones. Same underlying probe as .logits(); used for the
-        "concepts as logits" ablation (Prop 2 trap), paired with an
-        unbounded box instead of [0, 1] when checking universal weak-CAXp
-        validity, so the whole pipeline -- inference-layer fit and
-        certification alike -- sees unbounded values instead of squashed
-        ones."""
+        """Raw pre-squashing affine scores (unbounded), same probe as
+        .logits(). For the concepts-as-logits ablation -- pair with an
+        unbounded box so fit and certification see the same values."""
         Z2d = Z[None, :] if Z.ndim == 1 else Z
         out = np.zeros((Z2d.shape[0], self.k), dtype=np.float64)
         if self.ungrouped_idx.size:
@@ -186,21 +168,11 @@ def fit_inference_layer(
     max_iter: int = 2000,
     verbose: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Fit the (dense or L1-sparse) linear inference layer f: concept
-    activations (logits for ungrouped concepts, probabilities for grouped
-    ones) -> class.
+    """Fit the linear inference layer: concept activations -> class.
+    Returns (W, b), W (m, k), b (m,).
 
-    `lam` is the regularization STRENGTH (larger = sparser). The dense path
-    uses sklearn's L-BFGS (lam passed through as C=1/lam); the sparse (L1)
-    path delegates to ccbm.group_lasso.fit_lasso_layer -- the same FISTA
-    engine used for group-lasso, with `lam` in that module's native
-    strength convention directly (no C=1/lam translation needed there),
-    replacing a previous sklearn-SAGA implementation that had no principled
-    early-stopping check on this near-separable data and could take a very
-    long time to hit max_iter (see ccbm.group_lasso's module docstring).
-
-    Returns (W, b) with W of shape (m, k), b of shape (m,), matching the
-    ccbm.certify / ccbm.oracle convention.
+    `lam` is the STRENGTH (larger = sparser). Dense uses sklearn L-BFGS with
+    C=1/lam; sparse delegates to fit_lasso_layer, which takes lam directly.
     """
     if sparse:
         from ccbm.group_lasso import fit_lasso_layer
@@ -226,15 +198,9 @@ def fit_inference_layer(
 
 
 def concept_f1(C_true: np.ndarray, C_pred_hard: np.ndarray) -> float:
-    """C_pred_hard should come from ConceptProbe.hard_labels, not raw logits/probabilities.
-
-    NOTE: this macro-averages sklearn's per-COLUMN binary F1 over every raw
-    activation (e.g. all 312 CUB attribute columns). For one-hot GROUPS this
-    over-weights large groups relative to small ones -- a 15-member group
-    contributes 15x the terms to the average that a 3-member group does, even
-    though both are exactly one categorical concept. Use concept_f1_categorical
-    for an average over actual concept VARIABLES instead.
-    """
+    """Per-COLUMN binary F1, macro-averaged. Over-weights large one-hot
+    groups; prefer concept_f1_categorical, which averages over concept
+    VARIABLES. C_pred_hard must come from ConceptProbe.hard_labels."""
     return float(f1_score(C_true, C_pred_hard, average="macro", zero_division=0))
 
 
@@ -244,16 +210,11 @@ def concept_f1_categorical(
     groups: list[np.ndarray],
     ungrouped_idx: np.ndarray,
 ) -> float:
-    """Concept-level F1, macro-averaged over actual concept VARIABLES (one
-    score per one-hot group -- multiclass F1 over its own members -- plus one
-    score per standalone/ungrouped binary attribute), not over raw activation
-    columns. This is the "appropriate" F1 for a mix of categorical and binary
-    concepts: each concept counts once in the average regardless of how many
-    binary columns it's encoded into.
+    """F1 macro-averaged over concept VARIABLES: one multiclass score per
+    one-hot group, one binary score per ungrouped attribute. Each concept
+    counts once regardless of how many columns encode it.
 
-    C_true, C_pred_hard: (N, k) multi-hot ground truth / ConceptProbe.hard_labels
-    output (same convention as concept_f1). groups/ungrouped_idx come from the
-    fitted ConceptProbe (probe.groups, probe.ungrouped_idx).
+    groups/ungrouped_idx come from the fitted ConceptProbe.
     """
     scores = []
     for g in groups:

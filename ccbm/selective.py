@@ -9,42 +9,23 @@ Their objective (their Eq. 2-3), with the ReLU selector:
 
     pi(c)_j := max(0, c_j - o_j),   o in R_+^k trainable
 
-R_alpha is elastic net; we use the standard alpha*||.||_1 +
-(1-alpha)/2*||.||_2^2 form matching ccbm.group_lasso (their paper writes
-(1-alpha)*(1/2)*||W||_F, i.e. the un-squared Frobenius norm, almost certainly
-a typo). alpha=0.99 is their stated value for all variants.
+R_alpha is elastic net in ccbm.group_lasso's form. alpha=0.99 and dropout
+0.2 are the paper's; lam_w/lam_pi are NOT -- theirs were tuned against
+cosine similarities in [-1,1], and lam_pi penalizes pi's output magnitude,
+so it is scale-dependent. Both go through the usual F1-budget calibration.
 
-Only the ReLU selector is implemented. JumpReLU and TopK are close in spirit
--- all three are coordinatewise monotone maps that zero out low activations --
-and their paper reports them performing within a point of each other.
+Only the ReLU selector is implemented (JumpReLU/TopK are the same idea and
+perform within a point of it). Dropout is train-time only.
 
-Concept dropout (their Section 2.2): applied per concept to the selector's
-OUTPUT, after selection, at rate 0.2 for CUB. Train-time only, so it plays no
-part in certification.
-
-Why certification stays exact
------------------------------
-pi is coordinatewise and monotone increasing, so it maps a box ONTO a box:
+Certification stays EXACT because pi is coordinatewise monotone, so it maps
+a box onto a box:
 
     {pi(c) : c in [l, u]} = prod_j [max(0, l_j - o_j), max(0, u_j - o_j)]
 
-Therefore certifying the plain linear layer (W, b) in PI-SPACE over the
-transformed box, with the explained instance's fixed coordinates set to
-pi(c_hat)_j, is exactly equivalent to certifying W . pi(.) over the original
-box -- no relaxation, no MILP, and the existing LP oracle applies unchanged.
-Use `gate_box` to build the transformed box.
-
-CAVEAT: this equivalence needs the constraint set to be a pure box. It does
-NOT hold for a box-plus-simplex (a simplex is not preserved by pi), so this
-must only be used with groups=[] -- which is the case wherever Selective CBM
-is relevant here, since it operates on ungrouped/VLM-style activations.
-
-On the published hyperparameters: their lam_pi=1e-4 / lam_w=8e-4 for CUB were
-tuned against frozen cosine similarities in [-1,1]. lam_pi penalizes pi's
-output MAGNITUDE and is therefore scale-dependent, so those values do not
-transfer to sigmoid probabilities or to raw logits (std ~3.65 on CelebA).
-alpha and the dropout rate are kept from the paper; lam_w and lam_pi go
-through the same F1-budget calibration as every other penalty here.
+so certifying (W, b) in pi-space over that box (via `gate_box`) is equivalent
+to certifying W . pi(.) over the original -- the existing oracle applies
+unchanged. This needs a PURE box: a simplex is not preserved by pi, so only
+use this with groups=[].
 """
 
 from __future__ import annotations
@@ -95,16 +76,11 @@ def smooth_loss_and_grads(
     alpha: float = ALPHA,
     mask: np.ndarray | None = None,
 ) -> tuple[float, np.ndarray, np.ndarray, np.ndarray, float]:
-    """The part of the objective that is optimized by GRADIENT, plus its
-    gradients. Split out of the fit loop so it can be finite-difference
-    checked (see tests) -- hand-written gradients with no autodiff to catch
-    them otherwise.
+    """The gradient-optimized part of the objective, plus its gradients.
+    Split out so tests can finite-difference check it (no autodiff here).
 
-    Excluded on purpose: lam_w * R_alpha(W), which is handled by the prox on W
-    rather than by a gradient step, so it must NOT appear here.
-
-    Returns (loss, gW, gb, go, ce) where `ce` is the bare cross-entropy (the
-    lam_w-free, lam_pi-free part), useful for checking gW/gb against CE alone.
+    Excludes lam_w * R_alpha(W) on purpose -- that is the prox's job.
+    Returns (loss, gW, gb, go, ce); `ce` is the bare cross-entropy.
     """
     n = C.shape[0]
     P = gate(C, o)
@@ -139,17 +115,12 @@ def fit_selective_layer(
     verbose: bool = False,
 ) -> SelectiveResult:
     """Jointly fit (W, b, o) by proximal Adam: Adam on the smooth part, then
-    the elastic-net prox on W. There is no autodiff in this repo, so the
-    gradients are written out explicitly.
+    the elastic-net prox on W. Gradients are hand-written (no autodiff).
 
-    With P = pi(C) (n, k), Z = P W^T + b, S = softmax(Z), G = (S - Y)/n:
-        dL/dW = G^T P                       (smooth part; L1 handled by prox)
-        dL/db = G.sum(axis=0)
-        dL/dP = G W
+    With P = pi(C), Z = P W^T + b, S = softmax(Z), G = (S - Y)/n:
+        dL/dW = G^T P,  dL/db = G.sum(0),  dL/dP = G W
         dP_ij/do_j = -1[C_ij > o_j]
-    and the lam_pi penalty contributes, since P >= 0 so d R_alpha(P)/dP =
-    alpha + (1-alpha) P:
-        dL/do_j += -(lam_pi/n) * sum_i (alpha + (1-alpha) P_ij) 1[C_ij > o_j]
+        dL/do_j += -(lam_pi/n) sum_i (alpha + (1-alpha) P_ij) 1[C_ij > o_j]
 
     `o` is projected onto o >= 0 after each step (their constraint). The
     lam_pi term is averaged over instances so its scale is comparable to the

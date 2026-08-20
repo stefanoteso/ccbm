@@ -14,12 +14,9 @@ import numpy as np
 def _one_hot_vote_per_group(
     vote_share: np.ndarray, groups: list[np.ndarray], rng: np.random.Generator
 ) -> np.ndarray:
-    """For each row (class) and each group, sets the single highest-vote-share
-    member to True (all others False) -- a genuine one-hot majority vote, with
-    ties among the max broken uniformly at random. `vote_share` is (n, k);
-    returns a boolean (n, k) array. Columns not covered by any group in
-    `groups` are left all-False (callers with ungrouped columns must handle
-    them separately, e.g. via an independent per-column threshold)."""
+    """One-hot majority vote per group: highest vote share wins, ties broken
+    at random. (n, k) -> boolean (n, k). Columns in no group stay all-False,
+    so callers with ungrouped columns must handle those themselves."""
     n, k = vote_share.shape
     one_hot = np.zeros((n, k), dtype=bool)
     for g in groups:
@@ -33,14 +30,9 @@ def _one_hot_vote_per_group(
 
 @dataclass
 class Data:
-    """Homogeneous schema shared by every dataset loader below (CUB, CelebA,
-    and the three UCI tabular sets): same fields regardless of whether the
-    dataset has images, one-hot concept groups, or a val split. Datasets that
-    don't have a given field's source information just fill it with the
-    empty/trivial value (e.g. image_paths=[] for tabular sets,
-    attribute_groups=[] for CelebA's independent binary attributes) rather
-    than omitting the field.
-    """
+    """Schema shared by every loader here. Fields a dataset lacks get the
+    empty value (image_paths=[] for tabular, attribute_groups=[] for
+    CelebA) rather than being omitted."""
 
     concept_labels: np.ndarray  # (N, k) float32 in {0,1}
     labels: np.ndarray  # (N,) int, 0-indexed class id
@@ -52,32 +44,16 @@ class Data:
 
 
 def load_cub(root: str | Path) -> Data:
-    """Expects the standard Caltech layout, e.g.:
-        datasets/CUB_200_2011/attributes.txt
-        datasets/CUB_200_2011/CUB_200_2011/images/...
-        datasets/CUB_200_2011/CUB_200_2011/images.txt
-        datasets/CUB_200_2011/CUB_200_2011/image_class_labels.txt
-        datasets/CUB_200_2011/CUB_200_2011/train_test_split.txt
-        datasets/CUB_200_2011/CUB_200_2011/classes.txt
-        datasets/CUB_200_2011/CUB_200_2011/attributes/image_attribute_labels.txt
+    """Standard Caltech layout (root/CUB_200_2011/{images.txt, classes.txt,
+    attributes/, ...}).
 
-    Ground-truth concept labels are a class-level vote over the (noisy) per-image
-    attribute annotations: every image of a class is assigned that class's vote
-    outcome, not its own (noisy) per-image annotation. Unlike Koh et al. 2020's
-    plain per-attribute >=0.5 threshold, the vote is taken PER ONE-HOT GROUP (e.g.
-    "has_bill_shape::*") via argmax over the group's vote shares, ties broken
-    uniformly at random -- see _one_hot_vote_per_group's docstring for why a plain
-    per-attribute threshold is not one-hot in general (0/200 CUB classes were,
-    empirically) and why filtering to a fixed attribute subset first (as Koh et
-    al.'s 112-attribute list does) was tried and rejected (fabricates the wrong
-    winner in 60.8% of class-groups). CUB ships no native val split, so one is
-    carved out of its canonical train portion by ensure_val_split.
+    Concept labels are CLASS-level, not per-image: every image of a class gets
+    that class's majority vote, so the test split holds only ~200 distinct
+    concept vectors. The vote is per one-hot group (argmax over the group's
+    shares), not Koh et al.'s per-attribute threshold, which is not one-hot in
+    general. Computed from TRAIN images only, as Koh et al. do.
 
-    Matching Koh et al. 2020's own preprocessing (github.com/yewsiang/
-    ConceptBottleneck, CUB/generate_new_data.py: "Use train.pkl to aggregate
-    attributes on class level"), the vote is computed from TRAIN-split images
-    only -- a class's test images never influence its own ground-truth
-    concept label.
+    No native val split -- ensure_val_split carves one from train.
     """
     root = Path(root)
     base = root / "CUB_200_2011"
@@ -163,15 +139,9 @@ def load_cub(root: str | Path) -> Data:
 def load_celeba(
     root: str | Path, images_dir: str | Path | None = None, target: str = "Male"
 ) -> Data:
-    """Expects the standard (e.g. Kaggle-mirrored) CelebA layout:
-    list_attr_celeba.csv     -- image_id, then 40 columns of -1/1
-    list_eval_partition.csv  -- image_id, partition (0=train, 1=val, 2=test)
-    img_align_celeba/        -- optional; only needed if you want image_paths
-                                 (e.g. for CLIP feature extraction). Pass
-                                 images_dir explicitly if it's not
-                                 root/"img_align_celeba", or leave
-                                 image_paths empty by never reading images.
-    """
+    """Kaggle-mirrored CelebA layout: list_attr_celeba.csv (40 cols of -1/1),
+    list_eval_partition.csv (native 0/1/2 split), and img_align_celeba/ --
+    the last only needed for image_paths."""
     root = Path(root)
 
     with open(root / "list_attr_celeba.csv", newline="") as f:
@@ -195,10 +165,8 @@ def load_celeba(
     )
     image_paths = [str(images_dir / image_id) for image_id in image_ids]
 
-    # Fold the chosen target attribute into `labels`/`class_names`, one-hot-CBM
-    # style (like every other loader here): CelebA has no genuine "no groups"
-    # concept vs. label distinction in the raw file, but the paper always
-    # predicts one fixed attribute (Male) from the other 39 independent ones.
+    # The raw file has no concept/label distinction, so fold the target
+    # attribute into labels and keep the other 39 as concepts.
     target_idx = attribute_names.index(target)
     concept_idx = [i for i in range(len(attribute_names)) if i != target_idx]
 
@@ -214,9 +182,8 @@ def load_celeba(
 
 
 def _stratified_split(labels: np.ndarray, train_frac: float, seed: int) -> np.ndarray:
-    """Per-class shuffled split so small classes aren't wiped out of train or
-    test. Returns an int split array (0=train, 2=test; no val bucket -- call
-    ensure_val_split to carve one out of the train portion)."""
+    """Per-class shuffled split (0=train, 2=test) so small classes survive in
+    both. No val bucket; call ensure_val_split for that."""
     rng = np.random.default_rng(seed)
     split_is_train = np.zeros(len(labels), dtype=bool)
     for cls in np.unique(labels):
@@ -239,33 +206,18 @@ def ensure_val_split(
     seed: int = VAL_SEED,
     min_per_class: int = 2,
 ) -> np.ndarray:
-    """Return `split` with a validation bucket (1) carved out of the TRAIN
-    portion (0), stratified per class. Test (2) is never touched.
+    """Carve a val bucket (1) out of train (0), stratified per class. Test is
+    never touched. Idempotent: a native val split (CelebA, Derm7pt, WBCAtt)
+    is returned unchanged. Deterministic given (labels, val_frac, seed).
 
-    Idempotent and side-effect free: if `split` already contains any 1s (a
-    native val split -- CelebA, Derm7pt, WBCAtt all ship one) it is returned
-    unchanged. Deterministic given (labels, val_frac, seed).
+    Standalone rather than inlined into the loaders because the split reaches
+    consumers by two routes that must agree -- these loaders, and the cached
+    feature .npz that embed.py baked `split` into. ccbm.features.load_features
+    applies it too; patching only one side would leave the backbone regime on
+    a val-less split and silently fall back to test-selected lambdas.
 
-    Exists as a standalone helper, rather than being folded into the loaders,
-    because the split reaches consumers by TWO independent routes that must
-    agree:
-
-      * the loaders in this module (Q1 / the no-backbone regime), and
-      * the cached CLIP feature .npz files, which embed.py wrote with
-        `split=data.split` baked in (Q2 / the backbone regime).
-
-    Changing only the loaders would leave every backbone script reading the
-    OLD split off disk -- CUB in particular would silently have no val bucket
-    at all, so a "lambda chosen on validation" claim would quietly fall back
-    to test. Applying this one helper at both entry points keeps a single
-    definition of the split and needs no re-embedding (CLIP extraction is
-    multi-hour for CelebA).
-
-    A class contributing fewer than `min_per_class` val instances is left
-    entirely in train rather than having its train presence thinned, so tiny
-    classes are never wiped out of training. If that leaves no val instances
-    at all, `split` is returned unchanged and the caller should fall back to
-    test-based selection (and say so).
+    Classes too small to give `min_per_class` val instances stay wholly in
+    train, so no class is wiped out of training.
     """
     split = np.asarray(split).copy()
     if np.any(split == 1):
@@ -276,8 +228,7 @@ def ensure_val_split(
         if len(idx) == 0:
             continue
         n_val = int(round(len(idx) * val_frac))
-        # Keep at least one train instance per class, and don't bother with a
-        # val slice too thin to measure anything.
+        # Keep >=1 train instance per class; skip slices too thin to measure.
         n_val = min(n_val, max(0, len(idx) - 1))
         if n_val < min_per_class:
             continue
@@ -289,9 +240,8 @@ def ensure_val_split(
 def _one_hot_encode_columns(
     columns: list[list[str]], names: list[str]
 ) -> tuple[np.ndarray, list[str], list[np.ndarray]]:
-    """One-hot encode each categorical column independently; returns the
-    concatenated (N, k) float32 matrix, the per-column "name=value" concept
-    names, and the (possibly ragged) attribute_groups index arrays."""
+    """One-hot each categorical column -> (N, k) matrix, "name=value" concept
+    names, and one (ragged) index array per column."""
     n = len(columns[0])
     concept_labels_cols, attribute_names, attribute_groups = [], [], []
     offset = 0
@@ -314,17 +264,10 @@ def _one_hot_encode_columns(
 def load_car_evaluation(
     root: str | Path, train_frac: float = 0.8, seed: int = 0
 ) -> Data:
-    """UCI Car Evaluation (https://archive.ics.uci.edu/dataset/19/car+evaluation):
-    1728 cars, 6 categorical attributes (ragged group sizes: buying/maint 4,
-    doors 4, persons 3, lug_boot 3, safety 3), one-hot encoded into 6 groups
-    / 21 concept columns. Binarized to a binary target (unacc vs. the merged
-    acc+good+vgood "acceptable" class) since it is the paper's "binary +
-    categorical concepts" intermediate point between CelebA and CUB -- the
-    original 4-way target would just land in CUB's cell (multi-class +
-    categorical).
+    """UCI Car Evaluation: 1728 cars, 6 categorical attributes -> 6 groups /
+    21 concepts. Target binarized to unacc vs. acc+good+vgood.
 
-    Expects root/car.data (comma-separated: buying, maint, doors, persons,
-    lug_boot, safety, class) as distributed in the UCI zip.
+    Expects root/car.data from the UCI zip.
     """
     root = Path(root)
     rows = [
@@ -358,17 +301,11 @@ def load_car_evaluation(
 def load_mushroom(
     root: str | Path, train_frac: float = 0.8, seed: int = 0
 ) -> Data:
-    """UCI Mushroom (https://archive.ics.uci.edu/dataset/73/mushroom): 8124
-    mushrooms, binary target (edible/poisonous), 22 categorical attributes
-    one-hot encoded into 22 ragged groups (sizes 1-12) / 117 concept columns.
-    The paper's "binary + MANY categorical groups" point, extending the
-    group-count axis well past load_car_evaluation's 6 groups. Best-single-
-    concept F1 (odor alone) is 0.76 vs. dense F1 of 1.00 -- close to
-    decisive but not the fully trivial corner (dense Min.univ avg is ~12,
-    not 1), so this is kept as a genuine grid point, not just a contrast case.
+    """UCI Mushroom: 8124 mushrooms, binary target, 22 categorical attributes
+    -> 22 groups / 117 concepts. Near-perfectly separable (dense F1 = 1.00),
+    so fitted weights are under-determined and weight-ranked k* is unstable.
 
-    Expects root/agaricus-lepiota.data (comma-separated: class, then 22
-    categorical attribute codes) as distributed in the UCI zip.
+    Expects root/agaricus-lepiota.data from the UCI zip.
     """
     root = Path(root)
     rows = [
@@ -402,14 +339,8 @@ def load_mushroom(
 def load_nursery(
     root: str | Path, train_frac: float = 0.8, seed: int = 0
 ) -> Data:
-    """UCI Nursery (https://archive.ics.uci.edu/dataset/76/nursery): 12960
-    nursery-school applications, 8 categorical attributes one-hot encoded
-    into 8 ragged groups (sizes 2-5) / 27 concept columns. The "recommend"
-    class is dropped (2 of 12960 instances total -- standard practice for
-    this dataset, since it is too sparse for any per-class metric to be
-    meaningful), leaving 4 classes. The paper's "moderate multi-class (4) +
-    moderate categorical groups (8)" point, between Car Evaluation/CelebA
-    and CUB on both axes.
+    """UCI Nursery: 12960 applications, 8 categorical attributes -> 8 groups /
+    27 concepts. The "recommend" class (2 instances) is dropped, leaving 4.
 
     Expects root/nursery.data (comma-separated: 8 categorical attributes,
     then class) as distributed in the UCI zip.
@@ -455,32 +386,13 @@ def load_nursery(
 
 
 def load_wbcatt(root: str | Path) -> Data:
-    """WBCAtt (https://github.com/apple2373/wbcatt, MIT licensed): peripheral
-    blood cell microscopy images with 11 PER-IMAGE categorical morphological
-    attributes (cell size/shape, nucleus shape, N:C ratio, chromatin density,
-    cytoplasm vacuole/texture/colour, granule type/colour, granularity) --
-    one-hot encoded into 11 groups / 31 concept columns -- and a 5-way white
-    blood cell type label (Neutrophil/Eosinophil/Basophil/Monocyte/
-    Lymphocyte). Unlike CUB's class-level vote, attributes here are rated
-    per image, so the concept vector is not class-constant.
+    """WBCAtt: blood cell microscopy, 11 PER-IMAGE categorical attributes ->
+    11 groups / 31 concepts, 5-way cell-type label. Unlike CUB, concepts are
+    rated per image, so they are not class-constant.
 
-    Expects:
-        root/pbc_attr_v1_train.csv, pbc_attr_v1_val.csv, pbc_attr_v1_test.csv
-            -- from github.com/apple2373/wbcatt's submission/ directory,
-            columns: img_name, label, <11 attribute columns>, path.
-        root/<path column>, e.g. root/PBC_dataset_normal_DIB/neutrophil/*.jpg
-            -- the images, from the "PBC_dataset_normal_DIB.zip" file at
-            https://data.mendeley.com/datasets/snkd93bnjr/1 (Acevedo et al.),
-            unzipped directly into root (the zip's own top-level folder is
-            already "PBC_dataset_normal_DIB/", matching the CSVs' `path`
-            column as-is).
-
-    Official split (0=train, 1=val, 2=test): 6169 / 1030 / 3099 images.
-    Verified against the real (downloaded) CSVs: 31 concept columns across
-    11 one-hot groups, no missing attribute values, split sizes as above --
-    see the commit that added this loader. Image loading itself (embed.py)
-    is NOT verified in this codebase yet (the 281MB image zip was not
-    downloaded during development).
+    Expects root/pbc_attr_v1_{train,val,test}.csv (from the wbcatt repo) plus
+    the images under root/<path column>. Ships a native val split
+    (6169/1030/3099).
     """
     root = Path(root)
     rows: list[dict[str, str]] = []
@@ -527,13 +439,8 @@ def load_wbcatt(root: str | Path) -> Data:
 
 
 def _derm7pt_diagnosis_class(raw: str) -> str:
-    """Kawahara et al. 2018's standard 5-class grouping of derm7pt's 20 raw
-    diagnosis categories (BCC / nevus / melanoma / seborrheic keratosis /
-    everything else) by keyword rather than hardcoded exact strings, so it's
-    robust to case/spacing variants. Verified against the real meta.csv's
-    20 distinct raw strings (6 melanoma variants, 7 nevus variants, plus
-    basal cell carcinoma/seborrheic keratosis/dermatofibroma/lentigo/
-    melanosis/miscellaneous/vascular lesion) -- see load_derm7pt."""
+    """Kawahara et al.'s 5-class grouping of derm7pt's 20 raw diagnoses.
+    Keyword-matched, not exact strings, so case/spacing variants are safe."""
     s = raw.lower()
     if "basal cell carcinoma" in s:
         return "BCC"
@@ -547,35 +454,17 @@ def _derm7pt_diagnosis_class(raw: str) -> str:
 
 
 def load_derm7pt(root: str | Path) -> Data:
-    """Derm7pt / Seven-Point Checklist Dermatology dataset (Kawahara et al.
-    2018, derm.cs.sfu.ca): 1011 skin lesions, 7 categorical dermoscopic
-    checklist criteria (pigment_network, blue_whitish_veil,
-    vascular_structures, pigmentation, streaks, dots_and_globules,
-    regression_structures) one-hot encoded into 7 groups / concept columns,
-    and a 5-class diagnosis (_derm7pt_diagnosis_class). The checklist is a
-    dermatologist scoring heuristic, not a deterministic function of the
-    diagnosis, so (unlike CUB) the concept vector doesn't determine the
-    class.
+    """Derm7pt: 1011 skin lesions, 7 dermoscopic checklist criteria -> 7
+    groups / 28 concepts, 5-class diagnosis. The checklist is a scoring
+    heuristic, so (unlike CUB) concepts don't determine the class. Heavily
+    imbalanced (NEV 575 of 1011), hence the low F1 this dataset reaches.
 
-    Requires manual registration at https://derm.cs.sfu.ca/Download.html
-    (a username/password are emailed after a form submission) -- there is
-    no scriptable/anonymous download (see reproduce.sh, which prints these
-    instructions and skips this dataset when root doesn't exist). Verified
-    against the real (manually downloaded) release_v0: 1011 cases, 28
-    concept columns across 7 one-hot groups, split 413/203/395, diagnosis
-    label distribution {BCC:42, NEV:575, MEL:252, MISC:97, SK:45}.
+    Needs manual registration at derm.cs.sfu.ca -- no scriptable download.
+    Expects root/meta/{meta.csv, train,valid,test_indexes.csv} and
+    root/images/. Native split 413/203/395.
 
-    Expects the official release layout:
-        root/meta/meta.csv -- columns include case_num, diagnosis, the 7
-            checklist columns above (string-valued), clinic, derm (relative
-            image paths for the clinical/dermoscopic photo pair).
-        root/meta/{train,valid,test}_indexes.csv -- each one column
-            "indexes", 0-based row indices into meta.csv (413/203/395 cases).
-        root/images/ -- referenced by meta.csv's `derm` column.
-
-    Only the dermoscopic image (`derm` column) is used, matching the
-    checklist's modality -- the paired clinical photo (`clinic`) is not one
-    of the two rows per case, it is an ALTERNATE photo of the SAME case.
+    Uses only the dermoscopic photo (`derm`); `clinic` is an alternate shot
+    of the SAME case, not a second instance.
     """
     root = Path(root)
     with open(root / "meta" / "meta.csv", newline="") as f:
@@ -622,9 +511,7 @@ def load_derm7pt(root: str | Path) -> Data:
     )
 
 
-# dataset key -> (loader, default data-root), shared by train.py/sweep.py so
-# both dispatch on the same key -> loader mapping instead of each keeping
-# their own copy.
+# dataset key -> (loader, default data-root), shared by train.py/sweep.py.
 DATASETS: dict[str, tuple[Callable[[str], Data], str]] = {
     "cub": (load_cub, "datasets/CUB_200_2011"),
     "celeba": (load_celeba, "datasets/CelebA"),
@@ -635,8 +522,6 @@ DATASETS: dict[str, tuple[Callable[[str], Data], str]] = {
     "wbcatt": (load_wbcatt, "datasets/WBCAtt"),
 }
 
-# The image-based subset of DATASETS (non-empty image_paths): usable with
-# embed.py (CLIP feature extraction) and train.py/sweep.py's --backbone
-# regime. Shared here so embed.py and train.py can't drift apart on which
-# datasets support a real backbone.
+# The image-based subset of DATASETS: usable with embed.py and --backbone.
+# Shared so embed.py and train.py can't disagree about which those are.
 BACKBONE_DATASETS = ("cub", "celeba", "derm7pt", "wbcatt")
