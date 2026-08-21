@@ -295,12 +295,16 @@ def _sweep_weak_vlm(
 
 
 def _weak_vlm_all(workers: int) -> dict[str, list[dict]]:
-    # Only CUB has zero-shot CLIP scores computed so far (score_concepts.py);
-    # add more (dataset, vocab, name) tuples here as more get scored.
+    # add more (dataset, vocab, name) tuples here as more get scored. No
+    # vlgcbm_cifar100: see kstar_cdf_vlm.py's VOCABS comment -- its released
+    # vocabulary there is identical to LF-CBM's, so the cell would be a
+    # duplicate given this codebase's cosine-similarity-only activation.
     specs = [
         ("cub", "lfcbm_cub_filtered", "CUB (LF-CBM vocab)"),
         ("cub", "vlgcbm_cub_filtered", "CUB (VLG-CBM vocab)"),
         ("cub", "labo_cub_filtered", "CUB (LaBo vocab)"),
+        ("cifar100", "lfcbm_cifar100_filtered", "CIFAR-100 (LF-CBM vocab)"),
+        ("cifar100", "labo_cifar100_filtered", "CIFAR-100 (LaBo vocab)"),
     ]
     return {
         f"{dataset}_{vocab}": _sweep_or_skip(

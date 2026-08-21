@@ -511,6 +511,53 @@ def load_derm7pt(root: str | Path) -> Data:
     )
 
 
+def load_cifar100(root: str | Path) -> Data:
+    """CIFAR-100: 60000 32x32 images, 100 classes, NO concept annotations --
+    feeds only Q3's zero-shot vocabulary regime (score_concepts.py), never
+    Q1/Q2 (concept_labels is empty). Materializes the pickled batches to PNG
+    files once (embed.py needs file paths), then reuses them.
+
+    Expects root/cifar-100-python/{train,test,meta} from the official
+    tarball (https://www.cs.toronto.edu/~kriz/cifar-100-python.tar.gz).
+    """
+    import pickle
+
+    from PIL import Image
+
+    root = Path(root)
+    batch_dir = root / "cifar-100-python"
+    with open(batch_dir / "meta", "rb") as f:
+        meta = pickle.load(f, encoding="bytes")
+    class_names = [n.decode() for n in meta[b"fine_label_names"]]
+
+    images_dir = root / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+
+    image_paths, labels, split = [], [], []
+    for split_id, name in ((0, "train"), (2, "test")):
+        with open(batch_dir / name, "rb") as f:
+            batch = pickle.load(f, encoding="bytes")
+        imgs = batch[b"data"].reshape(-1, 3, 32, 32).transpose(0, 2, 3, 1)
+        for i, (img, label) in enumerate(zip(imgs, batch[b"fine_labels"])):
+            path = images_dir / f"{name}_{i:05d}.png"
+            if not path.exists():
+                Image.fromarray(img).save(path)
+            image_paths.append(str(path))
+            labels.append(label)
+            split.append(split_id)
+
+    labels = np.array(labels, dtype=int)
+    return Data(
+        concept_labels=np.zeros((len(labels), 0), dtype=np.float32),
+        labels=labels,
+        split=ensure_val_split(np.array(split, dtype=int), labels),
+        class_names=class_names,
+        attribute_names=[],
+        attribute_groups=[],
+        image_paths=image_paths,
+    )
+
+
 # dataset key -> (loader, default data-root), shared by train.py/sweep.py.
 DATASETS: dict[str, tuple[Callable[[str], Data], str]] = {
     "cub": (load_cub, "datasets/CUB_200_2011"),
@@ -520,6 +567,7 @@ DATASETS: dict[str, tuple[Callable[[str], Data], str]] = {
     "nursery": (load_nursery, "datasets/nursery"),
     "derm7pt": (load_derm7pt, "datasets/Derm7pt"),
     "wbcatt": (load_wbcatt, "datasets/WBCAtt"),
+    "cifar100": (load_cifar100, "datasets/CIFAR100"),
 }
 
 # The image-based subset of DATASETS: usable with embed.py and --backbone.

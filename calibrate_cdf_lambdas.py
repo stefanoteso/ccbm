@@ -263,12 +263,12 @@ def run_backbone(cache: dict) -> None:
 
 
 def run_vlm(cache: dict) -> None:
-    for vocab in q3.VOCABS:
+    for vocab, (_display, dataset) in q3.VOCABS.items():
         print(f"=== vlm/{vocab} ===", flush=True)
-        if not q3.scores_path(vocab).exists():
+        if not q3.scores_path(vocab, dataset).exists():
             print(f"  (skipping {vocab} -- scores not present)", flush=True)
             continue
-        C_tr, y_tr, C_va, y_va, C_te, y_te = q3.load_scores(vocab)
+        C_tr, y_tr, C_va, y_va, C_te, y_te = q3.load_scores(vocab, dataset)
         C_sel, y_sel = _selection_split(C_va, y_va, C_te, y_te, f"vlm/{vocab}")
         d_macro, d_micro, d_fp = dense_reference(C_tr, y_tr, C_sel, y_sel)
         print(f"  k={C_te.shape[1]} dense macro-F1={d_macro:.4f} micro-F1={d_micro:.4f} "

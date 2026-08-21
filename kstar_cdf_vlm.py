@@ -1,5 +1,5 @@
-"""Q3: k*/grow-shrink CDF plots for VLM-CBMs on CUB (LaBo / LF-CBM / VLG-CBM
-vocabularies).
+"""Q3: k*/grow-shrink CDF plots for VLM-CBMs (LaBo / LF-CBM / VLG-CBM
+vocabularies, on CUB and -- LF-CBM/LaBo only -- CIFAR-100).
 
 No representation axis: activations are the raw zero-shot CLIP cosine
 similarities, so the only axis is the sparsification strategy.
@@ -37,12 +37,21 @@ REGIME = "vlm"
 REPR = "sim"  # raw CLIP cosine similarities, left on the hypersphere
 PENALTY_LIST = ("dense", "lasso", "glasso", "enet")
 
-# Cheapest first: run lfcbm/vlgcbm before labo, whose 5711 concepts dominate.
+# vocab key -> (display name, dataset key). Cheapest first: LF-CBM's ~900
+# concepts before LaBo's ~5-10k. VLG-CBM has no CIFAR-100 entry: on that
+# dataset its released vocabulary is byte-identical to LF-CBM's, and this
+# codebase only implements LF-CBM's CLIP-cosine-similarity activation (not
+# VLG-CBM's actual Grounding-DINO-supervised one), so the two cells would be
+# indistinguishable -- see the paper's experimental setup discussion.
 VOCABS = {
-    "lfcbm_cub_filtered": "LF-CBM",
-    "vlgcbm_cub_filtered": "VLG-CBM",
-    "labo_cub_filtered": "LaBo",
+    "lfcbm_cub_filtered": ("LF-CBM", "cub"),
+    "vlgcbm_cub_filtered": ("VLG-CBM", "cub"),
+    "lfcbm_cifar100_filtered": ("LF-CBM", "cifar100"),
+    "labo_cub_filtered": ("LaBo", "cub"),
+    "labo_cifar100_filtered": ("LaBo", "cifar100"),
 }
+
+_DATASET_TITLES = {"cub": "CUB", "cifar100": "CIFAR-100"}
 
 
 def scores_path(vocab: str, dataset: str = "cub") -> Path:
@@ -66,13 +75,14 @@ def load_scores(vocab: str, dataset: str = "cub"):
 
 
 def run_vocab(vocab: str, refit: bool = False) -> None:
+    display, dataset = VOCABS[vocab]
     cache = load_lambda_cache()
-    path = scores_path(vocab)
+    path = scores_path(vocab, dataset)
     if not path.exists():
         print(f"  (skipping {vocab} -- {path} not present; run reproduce.sh Phase 1.5)",
               flush=True)
         return
-    C_tr, y_tr, _C_va, _y_va, C_te, y_te = load_scores(vocab)
+    C_tr, y_tr, _C_va, _y_va, C_te, y_te = load_scores(vocab, dataset)
     k = C_te.shape[1]
     idx = sample_idx(len(y_te), n_sample_for(vocab))
     print(f"  {vocab}: k={k} train={len(y_tr)} test={len(y_te)} (CDF over {len(idx)}), "
@@ -93,7 +103,7 @@ def run_vocab(vocab: str, refit: bool = False) -> None:
             C_tr=C_tr, y_tr=y_tr, C_te=C_te, y_te=y_te,
             groups=[], box=box, idx=idx, cache=cache,
             out_path=OUT_DIR / f"kstar_cdf_vlm_{vocab}_{penalty}.pdf",
-            title=f"{VOCABS[vocab]} vocabulary on CUB ({penalty})",
+            title=f"{display} vocabulary on {_DATASET_TITLES[dataset]} ({penalty})",
             refit=refit, tag=f"{vocab}/{penalty}",
             subtitle_suffix="  $C^*=[-1,1]$",
         )

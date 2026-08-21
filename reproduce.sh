@@ -155,6 +155,21 @@ else
     echo "  skipping for now -- later phases will skip Derm7pt too."
 fi
 
+# CIFAR-100: official Krizhevsky tarball, no auth needed. Q3-only (no concept
+# annotations) -- see ccbm.data.load_cifar100.
+if [ -d datasets/CIFAR100/cifar-100-python ]; then
+    echo "  datasets/CIFAR100 already present, skipping"
+else
+    echo "  downloading CIFAR-100 (~170MB)..."
+    mkdir -p datasets/CIFAR100
+    if curl -sL --fail "https://www.cs.toronto.edu/~kriz/cifar-100-python.tar.gz" -o /tmp/cifar-100-python.tar.gz; then
+        tar xzf /tmp/cifar-100-python.tar.gz -C datasets/CIFAR100
+        rm -f /tmp/cifar-100-python.tar.gz
+    else
+        echo "  WARNING: CIFAR-100 download failed, skipping"
+    fi
+fi
+
 # Concept vocabularies for the Q3 (large-vocabulary, weak-supervision) setup:
 # recovered as-is from the LF-CBM and VLG-CBM releases (see score_concepts.py).
 mkdir -p datasets/concept_vocabularies
@@ -172,42 +187,54 @@ download_vocab lfcbm_cub_filtered.txt \
     "https://raw.githubusercontent.com/Trustworthy-ML-Lab/Label-free-CBM/main/data/concept_sets/cub_filtered.txt"
 download_vocab vlgcbm_cub_filtered.txt \
     "https://raw.githubusercontent.com/Trustworthy-ML-Lab/VLG-CBM/main/concept_files/cub_filtered.txt"
+download_vocab lfcbm_cifar100_filtered.txt \
+    "https://raw.githubusercontent.com/Trustworthy-ML-Lab/Label-free-CBM/main/data/concept_sets/cifar100_filtered.txt"
+# No vlgcbm_cifar100: on CIFAR-100 VLG-CBM's released vocabulary is
+# byte-identical to LF-CBM's, and this codebase only implements LF-CBM's
+# CLIP-cosine-similarity activation, not VLG-CBM's Grounding-DINO one -- the
+# two cells would be indistinguishable, so it's skipped rather than faked.
 
-# LaBo (Yang et al. 2023): a THIRD Q3 vocabulary, using a fundamentally
-# different sparsification mechanism than LF-CBM/VLG-CBM -- submodular
-# selection of 50 concepts per class from an LLM-generated candidate pool
-# (yang2023language in Related Work), not a weight-space penalty. Released as
-# "selected_concepts/CUB.json": a {class_name: [50 phrases]} dict (200
-# classes x 50 = 10000 phrases, all distinct), not the flat one-phrase-per-
-# line format score_concepts.py expects -- flatten it once here (order-
-# preserving dedup, though these particular 10000 already are all unique) so
-# every downstream step (score_concepts.py, train.py --vlm-vocab, sweep.py)
-# treats it exactly like the other two vocabs, no code changes needed there.
-if [ -f datasets/concept_vocabularies/labo_cub_filtered.txt ]; then
-    echo "  datasets/concept_vocabularies/labo_cub_filtered.txt already present, skipping"
-else
-    echo "  downloading + flattening LaBo's CUB concept vocabulary..."
-    if curl -sL --fail "https://raw.githubusercontent.com/YueYANG1996/LaBo/main/selected_concepts/CUB.json" \
-        -o datasets/concept_vocabularies/labo_cub.json; then
-        uv run python - <<'PY'
+# LaBo (Yang et al. 2023): a Q3 vocabulary using a fundamentally different
+# sparsification mechanism than LF-CBM/VLG-CBM -- submodular selection of 50
+# concepts per class from an LLM-generated candidate pool (yang2023language
+# in Related Work), not a weight-space penalty. Released per-dataset as
+# "selected_concepts/<Name>.json": a {class_name: [50 phrases]} dict, not the
+# flat one-phrase-per-line format score_concepts.py expects -- flatten it
+# once here (order-preserving dedup) so every downstream step treats it
+# exactly like the other vocabs, no code changes needed there.
+download_labo_vocab() {
+    local dataset="$1" release_name="$2"
+    local out="datasets/concept_vocabularies/labo_${dataset}_filtered.txt"
+    if [ -f "$out" ]; then
+        echo "  $out already present, skipping"
+        return
+    fi
+    echo "  downloading + flattening LaBo's $dataset concept vocabulary..."
+    if curl -sL --fail "https://raw.githubusercontent.com/YueYANG1996/LaBo/main/selected_concepts/${release_name}.json" \
+        -o "datasets/concept_vocabularies/labo_${dataset}.json"; then
+        uv run python - "$dataset" <<'PY'
 import json
+import sys
 from pathlib import Path
 
-d = json.loads(Path("datasets/concept_vocabularies/labo_cub.json").read_text())
+dataset = sys.argv[1]
+d = json.loads(Path(f"datasets/concept_vocabularies/labo_{dataset}.json").read_text())
 seen, phrases = set(), []
 for cls in d:
     for phrase in d[cls]:
         if phrase not in seen:
             seen.add(phrase)
             phrases.append(phrase)
-out = Path("datasets/concept_vocabularies/labo_cub_filtered.txt")
+out = Path(f"datasets/concept_vocabularies/labo_{dataset}_filtered.txt")
 out.write_text("\n".join(phrases) + "\n")
 print(f"  wrote {out} ({len(phrases)} unique phrases from {len(d)} classes)")
 PY
     else
         echo "  WARNING: LaBo vocabulary download failed, skipping"
     fi
-fi
+}
+download_labo_vocab cub CUB
+download_labo_vocab cifar100 CIFAR100
 
 echo
 fi  # SKIP_DOWNLOAD
@@ -261,6 +288,7 @@ extract_features cub CUB_200_2011 attributes.txt "$CLIP_MODEL" "$CLIP_MODEL_SLUG
 extract_features celeba CelebA list_attr_celeba.csv "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
 extract_features derm7pt Derm7pt meta/meta.csv "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
 extract_features wbcatt WBCAtt PBC_dataset_normal_DIB "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
+extract_features cifar100 CIFAR100 cifar-100-python "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
 
 # --- Phase 1.5: zero-shot concept scores (Q3: large vocabulary, weak supervision) --
 # See score_concepts.py and MESSAGE.md's Q3. clip-cutoff=0.25 matches LF-CBM's own
@@ -270,11 +298,11 @@ extract_features wbcatt WBCAtt PBC_dataset_normal_DIB "$CLIP_MODEL" "$CLIP_MODEL
 # -- selected_concepts/CUB.json is already fully filtered by their own submodular
 # selection (50 concepts/class), so an extra clip-cutoff on top doesn't match their
 # methodology (and was mistakenly applied in an earlier, abandoned local run).
-echo "### Phase 1.5: zero-shot concept scores (skipped if CUB features/vocab aren't present) ###"
+echo "### Phase 1.5: zero-shot concept scores (skipped if features/vocab aren't present) ###"
 score_concepts() {
-    local vocab="$1" clip_cutoff="${2:-}"
+    local vocab="$1" clip_cutoff="${2:-}" dataset="${3:-cub}"
     local vocab_path="datasets/concept_vocabularies/$vocab"
-    local out="features/cub_${CLIP_MODEL_SLUG}_${vocab%.txt}_scores.npz"
+    local out="features/${dataset}_${CLIP_MODEL_SLUG}_${vocab%.txt}_scores.npz"
     if [ -f "$out" ]; then
         echo "  $out already present, skipping"
         return
@@ -283,19 +311,21 @@ score_concepts() {
         echo "  (skipping $vocab scoring -- $vocab_path not present)"
         return
     fi
-    if [ ! -f "features/cub_${CLIP_MODEL_SLUG}_clip.npz" ]; then
-        echo "  (skipping $vocab scoring -- CUB CLIP features not present)"
+    if [ ! -f "features/${dataset}_${CLIP_MODEL_SLUG}_clip.npz" ]; then
+        echo "  (skipping $vocab scoring -- $dataset CLIP features not present)"
         return
     fi
     local cutoff_args=()
     [ -n "$clip_cutoff" ] && cutoff_args=(--clip-cutoff "$clip_cutoff")
     $TASKSET uv run --extra features --extra "$ACCEL" python score_concepts.py \
-        --dataset cub --vocab "$vocab_path" --model "$CLIP_MODEL" --device "$DEVICE" \
+        --dataset "$dataset" --vocab "$vocab_path" --model "$CLIP_MODEL" --device "$DEVICE" \
         "${cutoff_args[@]}"
 }
 score_concepts lfcbm_cub_filtered.txt 0.25
 score_concepts vlgcbm_cub_filtered.txt 0.25
 score_concepts labo_cub_filtered.txt
+score_concepts lfcbm_cifar100_filtered.txt 0.25 cifar100
+score_concepts labo_cifar100_filtered.txt "" cifar100
 
 # --- Phase 2: no-backbone inference layers (Table 2 Support/Footprint + models)
 echo "### Phase 2: no-backbone inference layers (skipped per-dataset if its data isn't present) ###"
@@ -373,6 +403,8 @@ train_weak_vlm() {
 train_weak_vlm cub lfcbm_cub_filtered
 train_weak_vlm cub vlgcbm_cub_filtered
 train_weak_vlm cub labo_cub_filtered
+train_weak_vlm cifar100 lfcbm_cifar100_filtered
+train_weak_vlm cifar100 labo_cifar100_filtered
 
 # --- Phase 4: k*/grow-shrink sweeps (Table 2 + Table 3 + Table 4 k* columns) -
 # sweep.py skips any dataset whose models/features aren't present, per-dataset;
@@ -454,17 +486,18 @@ run_kstar_cdf wbcatt
 echo "### Phase 5.45 (Q1): pure-linear k*-CDF plots -> plots/kstar_cdf_linear_*.pdf ###"
 WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf_linear.py $REFIT
 
-# --- Phase 5.65 (Q3): VLM-CBM k*-CDF plots on CUB ----------------------------
-# Three released vocabularies (LF-CBM, VLG-CBM, LaBo) x four penalties, with
-# activations left on the hypersphere as the original methods use them and
-# C* = [-1,1] for both k* and grow-shrink. Ordered cheapest-vocabulary-first
-# because cost grows superlinearly in the vocabulary size: measured ~2.4
-# min/cell at 206 concepts (LF-CBM) and ~14.6 min/cell at 424 (VLG-CBM), so
-# LaBo's 5711 concepts are far more expensive -- see kstar_cdf_vlm.py's
-# COMPUTE WARNING and the LABO_N_SAMPLE note there before running it.
+# --- Phase 5.65 (Q3): VLM-CBM k*-CDF plots on CUB and CIFAR-100 --------------
+# Released vocabularies (LF-CBM, VLG-CBM, LaBo on CUB; LF-CBM, LaBo on
+# CIFAR-100 -- see kstar_cdf_vlm.py's VOCABS comment for why no vlgcbm there)
+# x four penalties, with activations left on the hypersphere as the original
+# methods use them and C* = [-1,1] for both k* and grow-shrink. Ordered
+# cheapest-vocabulary-first: cost grows superlinearly in vocabulary size, so
+# LaBo (thousands of concepts) is far more expensive than LF-CBM/VLG-CBM --
+# see ccbm.cdf.N_SAMPLE_OVERRIDES before running it on a new dataset.
 echo "### Phase 5.65 (Q3): VLM-CBM k*-CDF plots -> plots/kstar_cdf_vlm_*.pdf ###"
 WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf_vlm.py \
-    lfcbm_cub_filtered vlgcbm_cub_filtered labo_cub_filtered $REFIT
+    lfcbm_cub_filtered vlgcbm_cub_filtered lfcbm_cifar100_filtered \
+    labo_cub_filtered labo_cifar100_filtered $REFIT
 
 # --- Phase 5.6: prob-vs-logit concept/label accuracy + train NLL (appendix) --
 # Does modeling concepts as bounded probabilities (grouped-softmax, or
