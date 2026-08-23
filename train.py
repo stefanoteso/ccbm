@@ -557,9 +557,15 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # --backbone-the-flag is validated against BACKBONE_DATASETS (needs a
+    # trained CLIP probe + GT concept labels); --vlm-vocab reuses the same
+    # loading branch but needs neither (_load_weak_vlm reads score_concepts.py's
+    # precomputed scores directly), so it's exempt -- e.g. cifar100 has vlm
+    # scores but no concept labels, so it's not in BACKBONE_DATASETS at all.
+    explicit_backbone = args.backbone
     if args.vlm_vocab:
         args.backbone = True
-    if args.backbone and args.dataset not in _BACKBONE_DATASETS:
+    if explicit_backbone and args.dataset not in _BACKBONE_DATASETS:
         parser.error(
             f"--backbone supports only {list(_BACKBONE_DATASETS)}, not {args.dataset!r}"
         )
