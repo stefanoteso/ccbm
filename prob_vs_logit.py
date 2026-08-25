@@ -159,20 +159,22 @@ def main() -> None:
 
     existing_rows: list[dict] = []
     done_datasets: set[str] = set()
-    if _CSV_PATH.exists() and not refit:
+    if _CSV_PATH.exists():
         with open(_CSV_PATH, newline="") as f:
             existing_rows = list(csv.DictReader(f))
         done_datasets = {r["dataset"] for r in existing_rows}
 
-    all_rows = [r for r in existing_rows if r["dataset"] not in requested or r["dataset"] in done_datasets]
+    # keep rows for datasets not touched this run; --refit only wipes the
+    # ones actually in `requested`, never the whole file.
+    all_rows = [r for r in existing_rows if r["dataset"] not in requested]
     for key in requested:
         if key not in _DATASETS:
             raise SystemExit(f"unknown dataset {key!r}; choices: {list(_DATASETS)}")
         if key in done_datasets and not refit:
             print(f"=== {key} already in {_CSV_PATH}, skipping (pass --refit to recompute) ===")
+            all_rows.extend(r for r in existing_rows if r["dataset"] == key)
             continue
         print(f"=== {key} ===")
-        all_rows = [r for r in all_rows if r["dataset"] != key]
         all_rows.extend(run_dataset(_DATASETS[key], refit=refit))
 
     # numeric fields survive the CSV round-trip as strings when reloaded from

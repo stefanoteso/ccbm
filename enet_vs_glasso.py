@@ -1,11 +1,14 @@
-"""Does Group Lasso cost label/concept F1 relative to Elastic Net? Results
-support for kstar_cdf.py's enet-vs-glasso comparison (Figure 2).
+"""Does Group Lasso cost label/concept F1 relative to Elastic Net (or the
+unpenalized dense baseline)? Results support for kstar_cdf.py's
+dense-vs-enet-vs-glasso comparison (Figure 2).
 
-Both penalties use the SAME "prob" concept probe (only the inference layer
-differs), each at its own CDF-calibrated lambda from results/cdf_lambdas.json
--- the same (model, lambda) pair kstar_cdf.py's plots certify over, so this
-table cannot drift from what Figure 2 actually shows. Concept F1 is
-penalty-independent (same probe either way) and reported once per dataset.
+All three penalties use the SAME "prob" concept probe (only the inference
+layer differs). Dense is fit at the fixed DENSE_LAM (no calibration); enet
+and glasso each at their own CDF-calibrated lambda from
+results/cdf_lambdas.json -- the same (model, lambda) pairs kstar_cdf.py's
+plots certify over, so this table cannot drift from what Figure 2 actually
+shows. Concept F1 is penalty-independent (same probe either way) and
+reported once per dataset.
 
 CelebA is skipped: it has no attribute groups, so Group Lasso collapses to
 Lasso there (see kstar_cdf.py's _NO_GLASSO), matching Figure 2's own skip.
@@ -31,7 +34,7 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUME
 import numpy as np
 from sklearn.metrics import f1_score
 
-from ccbm.cdf import fit_cache_path, lam_key, load_lambda_cache, load_or_fit
+from ccbm.cdf import DENSE_LAM, fit_cache_path, lam_key, load_lambda_cache, load_or_fit
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
 from kstar_cdf import REGIME, _DATASETS, cert_geometry, load_probes, repr_matrices
@@ -40,7 +43,7 @@ from prob_vs_logit import _hard_by_groups
 _CSV_PATH = Path("results/enet_vs_glasso.csv")
 _TEX_PATH = Path("results/enet_vs_glasso.tex")
 _CSV_FIELDS = ["dataset", "penalty", "concept_f1", "label_f1"]
-_PENALTIES = ("enet", "glasso")
+_PENALTIES = ("dense", "enet", "glasso")
 _SKIP = {"celeba"}  # no attribute groups -> glasso collapses to lasso there
 
 
@@ -74,13 +77,15 @@ def run_dataset(ds, cache: dict) -> list[dict]:
 
     rows = []
     for penalty in _PENALTIES:
-        key = lam_key(REGIME, ds.key, "prob", penalty)
-        entry = cache.get(key)
-        if entry is None:
-            print(f"[{ds.key}/{penalty}] no calibrated lambda in results/cdf_lambdas.json "
-                  f"-- run calibrate_cdf_lambdas.py backbone; skipping", flush=True)
-            continue
-        lam = entry["lam"]
+        if penalty == "dense":
+            lam = DENSE_LAM
+        else:
+            entry = cache.get(lam_key(REGIME, ds.key, "prob", penalty))
+            if entry is None:
+                print(f"[{ds.key}/{penalty}] no calibrated lambda in results/cdf_lambdas.json "
+                      f"-- run calibrate_cdf_lambdas.py backbone; skipping", flush=True)
+                continue
+            lam = entry["lam"]
         fp = fit_cache_path(REGIME, ds.key, "prob", penalty)
         if fp.exists():
             print(f"[{ds.key}/{penalty}] loading cached fit from {fp}", flush=True)
@@ -105,12 +110,15 @@ def _write_tex(rows: list[dict]) -> None:
     for r in rows:
         by_dataset.setdefault(r["dataset"], {})[r["penalty"]] = r
 
+    # Concept F1 is penalty-independent (same probe throughout), so it gets
+    # ONE column rather than one per penalty -- tripling an identical number
+    # would just be noise.
     lines = [
         r"\begin{tabular}{lrrrr}",
         r"    \toprule",
-        r"    & \multicolumn{2}{c}{\sc Concept $F_1$ (micro)} & \multicolumn{2}{c}{\sc Label $F_1$ (micro)} \\",
-        r"    \cmidrule(lr){2-3} \cmidrule(lr){4-5}",
-        r"    {\sc Dataset} & {\sc enet} & {\sc glasso} & {\sc enet} & {\sc glasso} \\",
+        r"    & & \multicolumn{3}{c}{\sc Label $F_1$ (micro)} \\",
+        r"    \cmidrule(lr){3-5}",
+        r"    {\sc Dataset} & {\sc Concept $F_1$} & {\sc dense} & {\sc enet} & {\sc glasso} \\",
         r"    \midrule",
     ]
     for key in _DATASETS:
@@ -118,10 +126,10 @@ def _write_tex(rows: list[dict]) -> None:
             continue
         display = _DATASETS[key].display
         d = by_dataset[key]
-        if "enet" not in d or "glasso" not in d:
+        if not all(p in d for p in _PENALTIES):
             continue
         lines.append(
-            f"    {display} & {d['enet']['concept_f1']:.3f} & {d['glasso']['concept_f1']:.3f} "
+            f"    {display} & {d['dense']['concept_f1']:.3f} & {d['dense']['label_f1']:.3f} "
             f"& {d['enet']['label_f1']:.3f} & {d['glasso']['label_f1']:.3f} \\\\"
         )
     lines += [r"    \bottomrule", r"\end{tabular}"]
@@ -139,12 +147,14 @@ def main() -> None:
     cache = load_lambda_cache()
     existing_rows: list[dict] = []
     done_datasets: set[str] = set()
-    if _CSV_PATH.exists() and not refit:
+    if _CSV_PATH.exists():
         with open(_CSV_PATH, newline="") as f:
             existing_rows = list(csv.DictReader(f))
         done_datasets = {r["dataset"] for r in existing_rows}
 
-    all_rows = [r for r in existing_rows if r["dataset"] not in requested or r["dataset"] in done_datasets]
+    # keep rows for datasets not touched this run; --refit only wipes the
+    # ones actually in `requested`, never the whole file.
+    all_rows = [r for r in existing_rows if r["dataset"] not in requested]
     for key in requested:
         if key not in _DATASETS:
             raise SystemExit(f"unknown dataset {key!r}; choices: {[k for k in _DATASETS if k not in _SKIP]}")
@@ -153,9 +163,9 @@ def main() -> None:
             continue
         if key in done_datasets and not refit:
             print(f"=== {key} already in {_CSV_PATH}, skipping (pass --refit to recompute) ===")
+            all_rows.extend(r for r in existing_rows if r["dataset"] == key)
             continue
         print(f"=== {key} ===")
-        all_rows = [r for r in all_rows if r["dataset"] != key]
         all_rows.extend(run_dataset(_DATASETS[key], cache))
 
     for r in all_rows:
