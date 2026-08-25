@@ -40,6 +40,7 @@ from ccbm.parallel import init_single_threaded_worker
 
 OUT_DIR = Path("plots")
 LAMBDA_CACHE = Path("results/cdf_lambdas.json")
+FIT_CACHE_DIR = Path("models/cdf_fits")
 
 N_SAMPLE = 1000
 SEED = 0
@@ -107,6 +108,32 @@ def footprint(W: np.ndarray) -> int:
 # --- lambda cache ------------------------------------------------------------
 def lam_key(regime: str, dataset: str, repr_name: str, penalty: str) -> str:
     return f"{regime}/{dataset}/{repr_name}/{penalty}"
+
+
+# --- fitted-model cache -------------------------------------------------------
+def fit_cache_path(regime: str, key: str, repr_name: str, penalty: str) -> Path:
+    """On-disk cache for one cell's fitted (W, b), keyed like lam_key. FISTA
+    at backbone scale (e.g. CUB enet) can take tens of minutes and sometimes
+    doesn't converge within max_iter -- once fit, a cell should never need
+    refitting just because a different script (not run_cell) wants its W/b."""
+    return FIT_CACHE_DIR / f"{regime}_{key}_{repr_name}_{penalty}.pkl"
+
+
+def load_or_fit(
+    penalty: str, C_tr: np.ndarray, y_tr: np.ndarray, lam: float, path: Path,
+    refit: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(W, b) from `path` if cached and not `refit`, else PENALTIES[penalty]
+    fits fresh and caches the result at `path`."""
+    if path.exists() and not refit:
+        with open(path, "rb") as f:
+            d = pickle.load(f)
+        return d["W"], d["b"]
+    W, b = PENALTIES[penalty](C_tr, y_tr, lam)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        pickle.dump({"W": W, "b": b}, f)
+    return W, b
 
 
 def load_lambda_cache(path: Path = LAMBDA_CACHE) -> dict[str, dict]:
@@ -246,14 +273,18 @@ def run_cell(
             return
         lam = entry["lam"]
 
+    fp = fit_cache_path(regime, key, repr_name, penalty)
     if cached_path is not None and cached_path.exists():
         print(f"[{tag}] loading cached {cached_path}", flush=True)
         with open(cached_path, "rb") as f:
             model = pickle.load(f)
         W, b = model.W, model.b
+    elif fp.exists() and not refit:
+        print(f"[{tag}] loading cached fit from {fp}", flush=True)
+        W, b = load_or_fit(penalty, C_tr, y_tr, lam, fp)
     else:
         print(f"[{tag}] fitting (lam={lam:.6g})...", flush=True)
-        W, b = PENALTIES[penalty](C_tr, y_tr, lam)
+        W, b = load_or_fit(penalty, C_tr, y_tr, lam, fp, refit=True)
 
     y_hat = np.argmax(C_te @ W.T + b, axis=1)
     f1 = label_f1(y_te, y_hat)
