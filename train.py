@@ -43,6 +43,7 @@ import threadpoolctl
 from ccbm.adapter import TrainedCBM
 from ccbm.data import DATASETS as _DATASETS
 from ccbm.data import BACKBONE_DATASETS as _BACKBONE_DATASETS
+from ccbm.data import ensure_val_split
 from ccbm.features import DEFAULT_CLIP_MODEL, feature_path, load_features
 from ccbm.group_lasso import fit_group_lasso_layer
 from ccbm.model import concept_f1, fit_concept_probe, fit_inference_layer, label_f1
@@ -363,6 +364,11 @@ def _load_weak_vlm(args: argparse.Namespace):
     with np.load(scores_path, allow_pickle=True) as d:
         scores, concepts = d["scores"], list(d["concepts"])
         labels, split = d["labels"].astype(int), d["split"]
+    # score_concepts.py copies `split` straight out of the feature .npz, which
+    # can predate ensure_val_split (see kstar_cdf_vlm.load_scores) -- re-derive
+    # the val bucket here too, or --vlm-vocab could silently train on a
+    # different (uncarved, val-inflated) train set than every other regime.
+    split = ensure_val_split(split, labels)
     is_train, is_test = split == 0, split == 2
     scores_tr, scores_te = scores[is_train], scores[is_test]
     y_tr, y_te = labels[is_train], labels[is_test]
