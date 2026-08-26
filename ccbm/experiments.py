@@ -84,35 +84,39 @@ def minimal_k_star(
     }
 
 
+def seed_orders(W: np.ndarray, y: int, c: np.ndarray) -> dict[str, list[int]]:
+    """Concept orders to seed grow_shrink's grow phase with, one per
+    heuristic ranking. Single source of truth for GROW_SHRINK_SEEDS: the CDF
+    plots and algo_compare.py must seed grow-shrink identically, or their
+    numbers aren't about the same algorithm."""
+    return {
+        "weight": list(np.argsort(-np.abs(W[y]))),
+        "activation": list(np.argsort(-c)),
+        "product": list(np.argsort(-np.abs(c * W[y]))),
+    }
+
+
+GROW_SHRINK_SEEDS = ("weight", "activation", "product")
+
+
 def grow_shrink_best_seed(
     W: np.ndarray,
     b: np.ndarray,
     y: int,
     c: np.ndarray,
     groups: list[np.ndarray] | None = None,
-    seed_names: tuple[str, ...] = ("index", "weight", "activation", "product"),
     box: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> tuple[int, str]:
     """grow_shrink once per seed order -> (smallest size, winning seed).
-
     Different seeds reach different subset-minimal sets, so the min over a
-    few tightens the (#P-hard) true minimum. "index" is much the slowest --
-    its grow phase has no guidance -- so drop it when compute is tight.
+    few tightens the (#P-hard) true minimum.
 
     `box` must match the one given to minimal_k_star; see _default_box.
     """
-    k_dim = c.shape[0]
-    l_box, u_box = _default_box(k_dim, box)
-    all_seeds = {
-        "index": list(range(k_dim)),
-        "weight": list(np.argsort(-np.abs(W[y]))),
-        "activation": list(np.argsort(-c)),
-        "product": list(np.argsort(-np.abs(c * W[y]))),
-    }
-    seeds = {name: all_seeds[name] for name in seed_names}
+    l_box, u_box = _default_box(c.shape[0], box)
     sizes = {
         name: len(grow_shrink(W, b, y, c, l_box, u_box, groups=groups, order=order))
-        for name, order in seeds.items()
+        for name, order in seed_orders(W, y, c).items()
     }
     best_name = min(sizes, key=sizes.get)
     return sizes[best_name], best_name

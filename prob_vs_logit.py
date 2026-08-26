@@ -7,13 +7,15 @@ representation, so prob/logit would land at different footprints and
 confound representation with sparsity. Dense is the one setting where both
 sides are matched -- same penalty, same lambda, full footprint.
 
-Two MICRO-averaged metrics: concept F1 (pooled over one-hot columns, via
-ConceptProbe-style hard labels -- for CelebA, which has no groups, prob and
-logit reduce to the identical evaluation by construction) and label F1
-(pooled over classes, on the dense layer's test predictions).
+Concept F1 is evaluated on PROBABILITIES, not the unbounded activations the
+inference layer is fit on: ConceptProbe.logits() is elementwise sigmoid
+regardless of grouping, so "logit" (the independent probe's own
+probabilities) is directly comparable to "prob". For CelebA, which has no
+groups, the two probes are the same object and the comparison degenerates by
+construction.
 
 Output: results/prob_vs_logit.{csv,tex}. Skips a dataset already written
-unless --refit.
+unless --refit, which also refits its (cheap, dense-only) inference layers.
 
 Usage:
     uv run python prob_vs_logit.py [dataset ...] [--refit]
@@ -22,7 +24,6 @@ Usage:
 
 from __future__ import annotations
 
-import csv
 import os
 import sys
 from pathlib import Path
@@ -32,92 +33,52 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUME
     os.environ.setdefault(_var, _WORKERS)
 
 import numpy as np
-from sklearn.metrics import f1_score
 
+from ccbm.cdf import DENSE_LAM, fit_cache_path, load_or_fit
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
-from ccbm.cdf import DENSE_LAM, fit_cache_path, load_or_fit
+from ccbm.tables import build_rows, concept_micro_f1, micro_f1, write_csv, write_tex
 from kstar_cdf import REGIME, _DATASETS, cert_geometry, load_probes, repr_matrices
 
 _CSV_PATH = Path("results/prob_vs_logit.csv")
 _TEX_PATH = Path("results/prob_vs_logit.tex")
 _CSV_FIELDS = ["dataset", "repr", "concept_f1", "label_f1"]
+_REPRS = ("prob", "logit")
 
 
-def _hard_by_groups(probs: np.ndarray, groups: list[np.ndarray], ungrouped_idx: np.ndarray) -> np.ndarray:
-    """(N, k) one-hot-per-group / thresholded-per-standalone-attribute hard
-    predictions, matching ConceptProbe.hard_labels' convention but usable on
-    ANY probability matrix against an EXTERNAL group structure (needed to
-    evaluate the independent probe's per-concept sigmoids categorically,
-    since that probe's own .groups is empty)."""
-    hard = np.zeros_like(probs)
-    if ungrouped_idx.size:
-        hard[:, ungrouped_idx] = (probs[:, ungrouped_idx] > 0.5).astype(float)
-    for g in groups:
-        winner = g[np.argmax(probs[:, g], axis=1)]
-        hard[np.arange(probs.shape[0]), winner] = 1.0
-    return hard
-
-
-def run_dataset(ds, refit: bool = False) -> list[dict]:
+def run_dataset(key: str, refit: bool) -> list[dict]:
+    ds = _DATASETS[key]
     feat = load_features(feature_path(ds.key))
-    is_train = feat["split"] == 0
-    is_test = feat["split"] == 2
-    Z_tr = feat["features"][is_train]
-    C_gt_tr = feat["concept_labels"][is_train]
-    C_gt_te = feat["concept_labels"][is_test]
+    is_train, is_test = feat["split"] == 0, feat["split"] == 2
+    Z_tr, C_gt_tr = feat["features"][is_train], feat["concept_labels"][is_train]
     y_tr = feat["labels"][is_train].astype(int)
     Z_te, y_te = load_test_features_and_labels(feat)
 
-    # Same probe loading/fitting and prob/logit definitions kstar_cdf.py (Q2)
-    # uses, via the same functions -- so this appendix table cannot silently
-    # drift from what Q2 actually certifies.
+    # Same probes and prob/logit definitions kstar_cdf.py (Q2) uses, via the
+    # same functions -- so this table cannot drift from what Q2 certifies.
     prob_probe, raw_probe = load_probes(ds, Z_tr, C_gt_tr)
-    M_tr, M_te = repr_matrices(prob_probe, raw_probe, Z_tr), repr_matrices(prob_probe, raw_probe, Z_te)
-    reprs = {"prob": (M_tr["prob"], M_te["prob"]), "logit": (M_tr["logit"], M_te["logit"])}
-
+    M_tr = repr_matrices(prob_probe, raw_probe, Z_tr)
+    M_te = repr_matrices(prob_probe, raw_probe, Z_te)
     real_groups, _box = cert_geometry(ds, raw_probe.k)["prob"]
-    grouped_mask = np.zeros(C_gt_tr.shape[1], dtype=bool)
-    for g in real_groups:
-        grouped_mask[g] = True
-    ungrouped_idx = np.nonzero(~grouped_mask)[0]
-
-    # concept F1 is evaluated on PROBABILITIES (bounded [0,1]), not the
-    # unbounded raw_activations used for the inference-layer fit -- .logits()
-    # is elementwise sigmoid regardless of grouping, so "logit" (raw_probe's
-    # own probabilities) is directly comparable to "prob". For CelebA,
-    # raw_probe IS prob_probe (see load_probes), so the two reduce to the
-    # identical evaluation by construction.
-    concept_probs = {"prob": prob_probe.logits(Z_te), "logit": raw_probe.logits(Z_te)}
-
-    concept_f1 = {
-        repr_name: float(f1_score(
-            C_gt_te, _hard_by_groups(probs, real_groups, ungrouped_idx),
-            average="micro", zero_division=0,
-        ))
-        for repr_name, probs in concept_probs.items()
-    }
+    probes = {"prob": prob_probe, "logit": raw_probe}
 
     rows = []
-    for repr_name, (C_tr, C_te) in reprs.items():
-        lam = DENSE_LAM
+    for repr_name in _REPRS:
+        cf1 = concept_micro_f1(
+            feat["concept_labels"][is_test], probes[repr_name].logits(Z_te), real_groups
+        )
         W, b = load_or_fit(
-            "dense", C_tr, y_tr, lam,
+            "dense", M_tr[repr_name], y_tr, DENSE_LAM,
             fit_cache_path(REGIME, ds.key, repr_name, "dense"), refit=refit,
         )
-        y_hat_te = np.argmax(C_te @ W.T + b, axis=1)
-        label_f1 = float(f1_score(y_te, y_hat_te, average="micro", zero_division=0))
-        rows.append({
-            "dataset": ds.key,
-            "repr": repr_name,
-            "concept_f1": concept_f1[repr_name],
-            "label_f1": label_f1,
-        })
-        print(f"[{ds.key}/{repr_name}/dense] concept_f1={concept_f1[repr_name]:.4f} label_f1={label_f1:.4f}")
+        lf1 = micro_f1(y_te, np.argmax(M_te[repr_name] @ W.T + b, axis=1))
+        rows.append({"dataset": ds.key, "repr": repr_name,
+                     "concept_f1": cf1, "label_f1": lf1})
+        print(f"[{ds.key}/{repr_name}/dense] concept_f1={cf1:.4f} label_f1={lf1:.4f}")
     return rows
 
 
-def _write_tex(rows: list[dict]) -> None:
+def _tex_lines(rows: list[dict]) -> list[str]:
     by_dataset: dict[str, dict[str, dict]] = {}
     for r in rows:
         by_dataset.setdefault(r["dataset"], {})[r["repr"]] = r
@@ -130,61 +91,25 @@ def _write_tex(rows: list[dict]) -> None:
         r"    {\sc Dataset} & {\sc prob} & {\sc logit} & {\sc prob} & {\sc logit} \\",
         r"    \midrule",
     ]
-    for key in _DATASETS:
-        if key not in by_dataset:
+    for key, ds in _DATASETS.items():
+        d = by_dataset.get(key)
+        if not d or not all(r in d for r in _REPRS):
             continue
-        display = _DATASETS[key].display
-        d = by_dataset[key]
         lines.append(
-            f"    {display} & {d['prob']['concept_f1']:.3f} & {d['logit']['concept_f1']:.3f} "
+            f"    {ds.display} & {d['prob']['concept_f1']:.3f} & {d['logit']['concept_f1']:.3f} "
             f"& {d['prob']['label_f1']:.3f} & {d['logit']['label_f1']:.3f} \\\\"
         )
-    lines += [r"    \bottomrule", r"\end{tabular}"]
-
-    _TEX_PATH.parent.mkdir(parents=True, exist_ok=True)
-    _TEX_PATH.write_text("\n".join(lines) + "\n")
-    print(f"wrote {_TEX_PATH}")
+    return lines + [r"    \bottomrule", r"\end{tabular}"]
 
 
 def main() -> None:
     args = sys.argv[1:]
     refit = "--refit" in args
     requested = [a for a in args if a != "--refit"] or list(_DATASETS)
-
-    existing_rows: list[dict] = []
-    done_datasets: set[str] = set()
-    if _CSV_PATH.exists():
-        with open(_CSV_PATH, newline="") as f:
-            existing_rows = list(csv.DictReader(f))
-        done_datasets = {r["dataset"] for r in existing_rows}
-
-    # keep rows for datasets not touched this run; --refit only wipes the
-    # ones actually in `requested`, never the whole file.
-    all_rows = [r for r in existing_rows if r["dataset"] not in requested]
-    for key in requested:
-        if key not in _DATASETS:
-            raise SystemExit(f"unknown dataset {key!r}; choices: {list(_DATASETS)}")
-        if key in done_datasets and not refit:
-            print(f"=== {key} already in {_CSV_PATH}, skipping (pass --refit to recompute) ===")
-            all_rows.extend(r for r in existing_rows if r["dataset"] == key)
-            continue
-        print(f"=== {key} ===")
-        all_rows.extend(run_dataset(_DATASETS[key], refit=refit))
-
-    # numeric fields survive the CSV round-trip as strings when reloaded from
-    # existing_rows above; cast back before writing the .tex table's {:.3f}s.
-    for r in all_rows:
-        r["concept_f1"] = float(r["concept_f1"])
-        r["label_f1"] = float(r["label_f1"])
-
-    _CSV_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(_CSV_PATH, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=_CSV_FIELDS)
-        writer.writeheader()
-        writer.writerows(all_rows)
-    print(f"wrote {_CSV_PATH}")
-
-    _write_tex(all_rows)
+    rows = build_rows(_CSV_PATH, _DATASETS, requested, refit,
+                      lambda key: run_dataset(key, refit))
+    write_csv(_CSV_PATH, _CSV_FIELDS, rows)
+    write_tex(_TEX_PATH, _tex_lines(rows))
 
 
 if __name__ == "__main__":

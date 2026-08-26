@@ -72,9 +72,6 @@ SERIES = [
     ("gs", "grow-shrink", "D", "#e7298a"),
 ]
 
-GROW_SHRINK_SEEDS = ("weight", "activation", "product")
-
-
 # --- penalties ---------------------------------------------------------------
 # Single source of truth for the sparse penalties. calibrate_cdf_lambdas.py
 # reads this directly (it needs .converged) so it can't drift from PENALTIES.
@@ -148,9 +145,7 @@ def _process_chunk(W, b, groups, box, C_chunk, y_chunk):
     for c, y in zip(C_chunk, y_chunk):
         y = int(y)
         row = minimal_k_star(W, b, y, c, groups=groups, box=box)
-        gs_size, gs_seed = grow_shrink_best_seed(
-            W, b, y, c, groups=groups, seed_names=GROW_SHRINK_SEEDS, box=box
-        )
+        gs_size, gs_seed = grow_shrink_best_seed(W, b, y, c, groups=groups, box=box)
         row["gs"] = gs_size
         row["gs_seed"] = gs_seed
         out.append(row)

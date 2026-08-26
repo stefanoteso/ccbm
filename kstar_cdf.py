@@ -124,9 +124,9 @@ def load_probes(ds: DatasetConfig, Z_tr: np.ndarray, C_gt_tr: np.ndarray):
 
 
 def repr_matrices(prob_probe, raw_probe, Z) -> dict[str, np.ndarray]:
-    """{repr: C} for one feature block. Split out of build_reprs so the lambda
-    calibrator can build the SAME three representations on the validation
-    split without duplicating (and risking drifting from) the definitions."""
+    """{repr: C} for one feature block. calibrate_cdf_lambdas.py builds the
+    same three representations on the validation split through this function,
+    so the definitions can't drift between selecting lambda and plotting."""
     raw = raw_probe.raw_activations(Z)
     return {
         "prob": prob_probe.logits(Z),
@@ -154,15 +154,6 @@ def cert_geometry(ds: DatasetConfig, k: int) -> dict[str, tuple]:
     }
 
 
-def build_reprs(ds: DatasetConfig, prob_probe, raw_probe, Z_tr, Z_te):
-    """{repr: (C_tr, C_te, cert_groups, box)} for the three plain-linear
-    representations."""
-    tr = repr_matrices(prob_probe, raw_probe, Z_tr)
-    te = repr_matrices(prob_probe, raw_probe, Z_te)
-    geom = cert_geometry(ds, raw_probe.k)
-    return {r: (tr[r], te[r], *geom[r]) for r in tr}
-
-
 def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
     cache = load_lambda_cache()
     feat = load_features(feature_path(ds.key))
@@ -173,10 +164,13 @@ def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
     Z_te, y_te = load_test_features_and_labels(feat)
 
     prob_probe, raw_probe = load_probes(ds, Z_tr, C_gt_tr)
-    reprs = build_reprs(ds, prob_probe, raw_probe, Z_tr, Z_te)
+    M_tr = repr_matrices(prob_probe, raw_probe, Z_tr)
+    M_te = repr_matrices(prob_probe, raw_probe, Z_te)
+    geom = cert_geometry(ds, raw_probe.k)
     idx = sample_idx(len(y_te))
 
-    for repr_name, (C_tr, C_te, cert_groups, box) in reprs.items():
+    for repr_name, C_tr in M_tr.items():
+        C_te, (cert_groups, box) = M_te[repr_name], geom[repr_name]
         for penalty in ds.penalties:
             run_cell(
                 regime=REGIME, key=ds.key, repr_name=repr_name, penalty=penalty,

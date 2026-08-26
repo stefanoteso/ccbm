@@ -51,7 +51,6 @@ import numpy as np
 
 from ccbm.cdf import (
     DENSE_LAM,
-    GROW_SHRINK_SEEDS,
     WORKERS,
     fit_cache_path,
     lam_key,
@@ -60,7 +59,13 @@ from ccbm.cdf import (
     n_sample_for,
     sample_idx,
 )
-from ccbm.experiments import _default_box, load_test_features_and_labels, minimal_heuristic_k
+from ccbm.experiments import (
+    GROW_SHRINK_SEEDS,
+    _default_box,
+    load_test_features_and_labels,
+    minimal_heuristic_k,
+    seed_orders,
+)
 from ccbm.features import feature_path, load_features
 from ccbm.heuristics import topk_activation, topk_product, topk_weight
 from ccbm.oracle import grow_shrink, oracle, oracle_calls, reset_oracle_calls, shrink
@@ -182,11 +187,7 @@ def _measure(W, b, groups, box, c, y):
 
     # improved grow-shrink: one run per heuristic seed, smallest wins. Recorded
     # per seed AND aggregated, so a single-seed variant can be reported too.
-    orders = {
-        "weight": list(np.argsort(-np.abs(W[y]))),
-        "activation": list(np.argsort(-c)),
-        "product": list(np.argsort(-np.abs(c * W[y]))),
-    }
+    orders = seed_orders(W, y, c)
     best, total_s, total_calls = None, 0.0, 0
     for seed in GROW_SHRINK_SEEDS:
         E, secs, calls = _timed(
