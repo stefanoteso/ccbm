@@ -20,8 +20,7 @@ from ccbm.group_lasso import (
     fit_lasso_multinomial,
 )
 
-_TABULAR = ("car", "mushroom", "nursery")
-_BACKBONE = ("cub", "celeba", "derm7pt", "wbcatt")
+_DATASETS = ("cub", "celeba", "derm7pt", "wbcatt")
 
 
 def _load(key):
@@ -33,7 +32,7 @@ def _load(key):
 
 
 # --- splits ------------------------------------------------------------------
-@pytest.mark.parametrize("key", _TABULAR + _BACKBONE)
+@pytest.mark.parametrize("key", _DATASETS)
 def test_every_dataset_has_a_val_split(key):
     """Lambda is selected on validation; a dataset silently lacking one would
     make calibrate_cdf_lambdas.py fall back to test."""
@@ -41,7 +40,7 @@ def test_every_dataset_has_a_val_split(key):
     assert (d.split == 1).sum() > 0, f"{key} has no validation instances"
 
 
-@pytest.mark.parametrize("key", _TABULAR + _BACKBONE)
+@pytest.mark.parametrize("key", _DATASETS)
 def test_splits_are_disjoint_and_total(key):
     d = _load(key)
     n = len(d.labels)
@@ -50,7 +49,7 @@ def test_splits_are_disjoint_and_total(key):
     assert set(np.unique(d.split)) <= {0, 1, 2}
 
 
-@pytest.mark.parametrize("key", _TABULAR + _BACKBONE)
+@pytest.mark.parametrize("key", _DATASETS)
 def test_labels_are_contiguous_and_present_in_train_and_test(key):
     """ccbm.group_lasso's FISTA builds its one-hot as Y[arange(n), y] with
     m = y.max()+1, so a non-contiguous or 1-indexed label set would silently
@@ -96,7 +95,7 @@ def test_features_npz_split_agrees_with_the_loader():
     regime would train/select on a different split than Q1 does."""
     from ccbm.features import feature_path, load_features
 
-    for key in _BACKBONE:
+    for key in _DATASETS:
         path = feature_path(key)
         if not path.exists():
             continue
@@ -268,7 +267,7 @@ def test_n_sample_override_applies_only_to_the_cells_that_declare_it():
     from ccbm.cdf import N_SAMPLE, N_SAMPLE_OVERRIDES, n_sample_for
 
     assert n_sample_for("labo_cub_filtered") < N_SAMPLE
-    for key in ("lfcbm_cub_filtered", "vlgcbm_cub_filtered", "cub", "celeba", "car"):
+    for key in ("lfcbm_cub_filtered", "vlgcbm_cub_filtered", "cub", "celeba"):
         assert n_sample_for(key) == N_SAMPLE, f"{key} should not be overridden"
     # the override keys must be real cells, or they silently do nothing
     import kstar_cdf_vlm as q3

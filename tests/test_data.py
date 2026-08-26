@@ -9,10 +9,7 @@ import pytest
 from ccbm.data import (
     _derm7pt_diagnosis_class,
     _one_hot_vote_per_group,
-    load_car_evaluation,
     load_derm7pt,
-    load_mushroom,
-    load_nursery,
     load_wbcatt,
 )
 
@@ -72,36 +69,6 @@ def test_one_hot_vote_per_group_never_leaves_a_group_all_zero():
 
     one_hot = _one_hot_vote_per_group(vote_share, groups, rng)
     assert np.all(one_hot.sum(axis=1) == 1)
-
-
-def test_load_car_evaluation_shape_and_groups():
-    data = load_car_evaluation("datasets/car_evaluation")
-    assert data.concept_labels.shape == (1728, 21)
-    assert data.class_names == ["unacc", "acc"]
-    assert len(data.attribute_groups) == 6
-    assert sorted(len(g) for g in data.attribute_groups) == [3, 3, 3, 4, 4, 4]
-    for g in data.attribute_groups:
-        assert np.all(data.concept_labels[:, g].sum(axis=1) == 1)
-    assert set(np.unique(data.labels)) == {0, 1}
-
-
-def test_load_mushroom_shape_and_groups():
-    data = load_mushroom("datasets/mushroom")
-    assert data.concept_labels.shape[0] == 8124
-    assert data.class_names == ["e", "p"]
-    assert len(data.attribute_groups) == 22
-    for g in data.attribute_groups:
-        assert np.all(data.concept_labels[:, g].sum(axis=1) == 1)
-
-
-def test_load_nursery_shape_and_groups_drops_near_empty_class():
-    data = load_nursery("datasets/nursery")
-    assert data.concept_labels.shape[0] == 12958  # 12960 minus the 2 "recommend" rows
-    assert "recommend" not in data.class_names
-    assert len(data.class_names) == 4
-    assert len(data.attribute_groups) == 8
-    for g in data.attribute_groups:
-        assert np.all(data.concept_labels[:, g].sum(axis=1) == 1)
 
 
 def test_load_wbcatt_shape_and_groups():

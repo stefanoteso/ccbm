@@ -1,18 +1,12 @@
 """Q1: k*/grow-shrink CDF plots for PURE LINEAR inference layers, on ground-
-truth concept labels -- no backbone, no probe.
-
-Two dataset families, both fit directly on ground-truth concept labels: the
-UCI tabular sets, and the no-backbone variants of Q2's four datasets (same
-data as results/<dataset>_no_backbone.csv, re-certified across penalties
-instead of one sparsity level).
+truth concept labels -- no backbone, no probe. Same four datasets as Q2,
+fit directly on their ground-truth concept labels.
 
 No representation axis -- concepts are already bounded [0,1] -- only the
 sparsification strategy (dense/lasso/enet/glasso; glasso omitted for CelebA,
 which has no attribute groups). C* = [0,1]^k + simplex per group: bounded
 and declared, so Prop 1's precondition fails throughout Q1 by construction.
-This is the CONTROL for Q2. Its penalty comparison is weaker evidence than
-Q2's: on car/mushroom, lasso/enet/glasso pick the identical surviving
-concept set (only nursery differentiates them).
+This is the CONTROL for Q2.
 
 CAVEAT -- CUB's concepts are CLASS-level (every image of a class shares one
 majority-vote vector), so its test split has only ~200 distinct concept
@@ -55,9 +49,6 @@ class DatasetConfig:
 
 
 _DATASETS = {
-    "car": DatasetConfig("Car Evaluation"),
-    "mushroom": DatasetConfig("Mushroom"),
-    "nursery": DatasetConfig("Nursery"),
     "cub": DatasetConfig("CUB (no backbone)"),
     "celeba": DatasetConfig("CelebA (no backbone)", penalties=_NO_GLASSO),
     "derm7pt": DatasetConfig("Derm7pt (no backbone)"),

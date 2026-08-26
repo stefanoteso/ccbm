@@ -1,5 +1,4 @@
-"""Dataset loaders: CUB-200-2011, CelebA, and three UCI tabular datasets (
-Car Evaluation, Mushroom, Nursery)."""
+"""Dataset loaders: CUB-200-2011, CelebA, Derm7pt, WBCAtt, CIFAR-100."""
 
 from __future__ import annotations
 
@@ -181,20 +180,6 @@ def load_celeba(
     )
 
 
-def _stratified_split(labels: np.ndarray, train_frac: float, seed: int) -> np.ndarray:
-    """Per-class shuffled split (0=train, 2=test) so small classes survive in
-    both. No val bucket; call ensure_val_split for that."""
-    rng = np.random.default_rng(seed)
-    split_is_train = np.zeros(len(labels), dtype=bool)
-    for cls in np.unique(labels):
-        idx = np.nonzero(labels == cls)[0]
-        rng.shuffle(idx)
-        n_train = max(1, round(len(idx) * train_frac))
-        n_train = min(n_train, len(idx) - 1) if len(idx) > 1 else len(idx)
-        split_is_train[idx[:n_train]] = True
-    return np.where(split_is_train, 0, 2)
-
-
 VAL_FRAC = 0.10  # 10% of the TRAIN portion, leaving the test split untouched
 VAL_SEED = 0
 
@@ -258,130 +243,6 @@ def _one_hot_encode_columns(
         np.concatenate(concept_labels_cols, axis=1),
         attribute_names,
         attribute_groups,
-    )
-
-
-def load_car_evaluation(
-    root: str | Path, train_frac: float = 0.8, seed: int = 0
-) -> Data:
-    """UCI Car Evaluation: 1728 cars, 6 categorical attributes -> 6 groups /
-    21 concepts. Target binarized to unacc vs. acc+good+vgood.
-
-    Expects root/car.data from the UCI zip.
-    """
-    root = Path(root)
-    rows = [
-        line.split(",")
-        for line in (root / "car.data").read_text().splitlines()
-        if line.strip()
-    ]
-
-    names = ["buying", "maint", "doors", "persons", "lug_boot", "safety"]
-    columns = [[r[i] for r in rows] for i in range(6)]
-    concept_labels, attribute_names, attribute_groups = _one_hot_encode_columns(
-        columns, names
-    )
-
-    class_names = ["unacc", "acc"]
-    labels = np.array([0 if r[6] == "unacc" else 1 for r in rows], dtype=int)
-    split = ensure_val_split(
-        _stratified_split(labels, train_frac, seed), labels, seed=seed
-    )
-
-    return Data(
-        concept_labels=concept_labels,
-        labels=labels,
-        split=split,
-        class_names=class_names,
-        attribute_names=attribute_names,
-        attribute_groups=attribute_groups,
-    )
-
-
-def load_mushroom(
-    root: str | Path, train_frac: float = 0.8, seed: int = 0
-) -> Data:
-    """UCI Mushroom: 8124 mushrooms, binary target, 22 categorical attributes
-    -> 22 groups / 117 concepts. Near-perfectly separable (dense F1 = 1.00),
-    so fitted weights are under-determined and weight-ranked k* is unstable.
-
-    Expects root/agaricus-lepiota.data from the UCI zip.
-    """
-    root = Path(root)
-    rows = [
-        line.split(",")
-        for line in (root / "agaricus-lepiota.data").read_text().splitlines()
-        if line.strip()
-    ]
-
-    names = [f"attr{i}" for i in range(22)]
-    columns = [[r[i] for r in rows] for i in range(1, 23)]
-    concept_labels, attribute_names, attribute_groups = _one_hot_encode_columns(
-        columns, names
-    )
-
-    class_names = ["e", "p"]
-    labels = np.array([0 if r[0] == "e" else 1 for r in rows], dtype=int)
-    split = ensure_val_split(
-        _stratified_split(labels, train_frac, seed), labels, seed=seed
-    )
-
-    return Data(
-        concept_labels=concept_labels,
-        labels=labels,
-        split=split,
-        class_names=class_names,
-        attribute_names=attribute_names,
-        attribute_groups=attribute_groups,
-    )
-
-
-def load_nursery(
-    root: str | Path, train_frac: float = 0.8, seed: int = 0
-) -> Data:
-    """UCI Nursery: 12960 applications, 8 categorical attributes -> 8 groups /
-    27 concepts. The "recommend" class (2 instances) is dropped, leaving 4.
-
-    Expects root/nursery.data (comma-separated: 8 categorical attributes,
-    then class) as distributed in the UCI zip.
-    """
-    root = Path(root)
-    rows = [
-        line.split(",")
-        for line in (root / "nursery.data").read_text().splitlines()
-        if line.strip()
-    ]
-    rows = [r for r in rows if r[8] != "recommend"]
-
-    names = [
-        "parents",
-        "has_nurs",
-        "form",
-        "children",
-        "housing",
-        "finance",
-        "social",
-        "health",
-    ]
-    columns = [[r[i] for r in rows] for i in range(8)]
-    concept_labels, attribute_names, attribute_groups = _one_hot_encode_columns(
-        columns, names
-    )
-
-    class_names = sorted(set(r[8] for r in rows))
-    cls_to_id = {c: i for i, c in enumerate(class_names)}
-    labels = np.array([cls_to_id[r[8]] for r in rows], dtype=int)
-    split = ensure_val_split(
-        _stratified_split(labels, train_frac, seed), labels, seed=seed
-    )
-
-    return Data(
-        concept_labels=concept_labels,
-        labels=labels,
-        split=split,
-        class_names=class_names,
-        attribute_names=attribute_names,
-        attribute_groups=attribute_groups,
     )
 
 
@@ -558,18 +419,15 @@ def load_cifar100(root: str | Path) -> Data:
     )
 
 
-# dataset key -> (loader, default data-root), shared by train.py/sweep.py.
+# dataset key -> (loader, default data-root).
 DATASETS: dict[str, tuple[Callable[[str], Data], str]] = {
     "cub": (load_cub, "datasets/CUB_200_2011"),
     "celeba": (load_celeba, "datasets/CelebA"),
-    "car": (load_car_evaluation, "datasets/car_evaluation"),
-    "mushroom": (load_mushroom, "datasets/mushroom"),
-    "nursery": (load_nursery, "datasets/nursery"),
     "derm7pt": (load_derm7pt, "datasets/Derm7pt"),
     "wbcatt": (load_wbcatt, "datasets/WBCAtt"),
     "cifar100": (load_cifar100, "datasets/CIFAR100"),
 }
 
 # The image-based subset of DATASETS: usable with embed.py and --backbone.
-# Shared so embed.py and train.py can't disagree about which those are.
+# Shared so embed.py and the CDF drivers can't disagree about which those are.
 BACKBONE_DATASETS = ("cub", "celeba", "derm7pt", "wbcatt")

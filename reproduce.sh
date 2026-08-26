@@ -19,7 +19,7 @@
 # Set REFIT=--refit to force a full refit from scratch instead:
 #   REFIT=--refit ./reproduce.sh
 #
-# Datasets: cub, celeba, car, mushroom, nursery, derm7pt, wbcatt (see
+# Datasets: cub, celeba, derm7pt, wbcatt, cifar100 (see
 # ccbm.data.DATASETS/BACKBONE_DATASETS). Phase -1 below downloads everything
 # it can script; two datasets need a manual step it cannot automate:
 #   * CelebA needs the `kaggle` CLI configured with credentials (its own
@@ -49,26 +49,6 @@ uv run pytest -q
 # --- Phase -1: download datasets (idempotent, skipped if already present) ---
 if [ -z "${SKIP_DOWNLOAD:-}" ]; then
 echo "### Phase -1: downloading datasets (skipped where already present) ###"
-
-# UCI sets: direct zip download, no auth needed.
-download_uci() {
-    local id="$1" slug="$2" dir="$3" marker="$4"
-    if [ -f "datasets/$dir/$marker" ]; then
-        echo "  datasets/$dir/$marker already present, skipping"
-        return
-    fi
-    echo "  downloading UCI $slug -> datasets/$dir/ ..."
-    mkdir -p "datasets/$dir"
-    if curl -sL --fail "https://archive.ics.uci.edu/static/public/$id/$slug.zip" -o "/tmp/$slug.zip"; then
-        unzip -oq "/tmp/$slug.zip" -d "datasets/$dir"
-        rm -f "/tmp/$slug.zip"
-    else
-        echo "  WARNING: download failed for $slug, skipping"
-    fi
-}
-download_uci 19 "car+evaluation" car_evaluation car.data
-download_uci 73 mushroom mushroom agaricus-lepiota.data
-download_uci 76 nursery nursery nursery.data
 
 # CUB-200-2011: direct tgz download (the archive's own top level already has
 # both "attributes.txt" and "CUB_200_2011/", matching ccbm.data.load_cub's
@@ -246,8 +226,7 @@ def row(name, n_classes, n_concepts, n_categ, n_tr, n_val, n_te):
           f"train={n_tr:7d}  val={n_val:6d}  test={n_te:6d}")
 
 for name, key in [("CUB", "cub"), ("CelebA", "celeba"),
-                   ("Car Evaluation", "car"), ("Mushroom", "mushroom"),
-                   ("Nursery", "nursery"), ("Derm7pt", "derm7pt"), ("WBCAtt", "wbcatt")]:
+                   ("Derm7pt", "derm7pt"), ("WBCAtt", "wbcatt")]:
     loader, root = DATASETS[key]
     try:
         d = loader(root)
@@ -372,8 +351,8 @@ run_kstar_cdf wbcatt
 
 # --- Phase 5.45 (Q1): pure-linear k*-CDF plots (control for Q2) -------------
 # No backbone and no representation axis: the inference layer is fit directly
-# on ground-truth binary concepts (both the UCI sets AND the backbone-free
-# variant of CUB/CelebA/Derm7pt/WBCAtt), so C* is the declared
+# on the backbone-free ground-truth binary concepts of
+# CUB/CelebA/Derm7pt/WBCAtt, so C* is the declared
 # [0,1] box plus a simplex per real one-hot attribute group. This is the
 # CONTROL for Phase 5.5's Q2: it establishes that compact AXps exist at all
 # once the representation is bounded and declared, before Q2 shows what
