@@ -396,14 +396,21 @@ run_prob_vs_logit cub
 run_prob_vs_logit derm7pt
 run_prob_vs_logit wbcatt
 
-# --- Phase 5.7: algorithm comparison (heuristics vs. grow-shrink) ------------
+# --- Phase 5.7: enet-vs-glasso accuracy (backs Figure 2's numbers) ---------
+# Same (model, lambda) pairs kstar_cdf.py's Figure 2 certifies over, so the
+# table cannot drift from the plots. Reuses the cached fits; CelebA is skipped
+# (no attribute groups, so glasso collapses to lasso there).
+echo "### Phase 5.7: enet-vs-glasso accuracy -> results/enet_vs_glasso.csv ###"
+WORKERS="$WORKERS" $TASKSET uv run python enet_vs_glasso.py $REFIT
+
+# --- Phase 5.8: algorithm comparison (heuristics vs. grow-shrink) ------------
 # Not sizes (the CDF plots cover those) but the algorithms themselves: cost
 # (wall-clock + oracle calls) and whether each explanation is subset-minimal,
 # plus original vs. improved grow-shrink. Runs on a prefix of the same
 # instances the CDF plots use, reusing their lambdas and cached fits. LaBo is
 # excluded by default (~10k concepts); see algo_compare.py. Resumable per
 # cell, so a bare re-run only fills in what is missing.
-echo "### Phase 5.7: algorithm comparison -> results/algo_{heuristics,growshrink}.csv ###"
+echo "### Phase 5.8: algorithm comparison -> results/algo_{heuristics,growshrink}.csv ###"
 WORKERS="$WORKERS" $TASKSET uv run python algo_compare.py --workers "$WORKERS" $REFIT
 
 echo "### DONE. Outputs:"

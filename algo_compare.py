@@ -72,7 +72,11 @@ import kstar_cdf_vlm as q3
 
 _HEUR_PATH = Path("results/algo_heuristics.csv")
 _GS_PATH = Path("results/algo_growshrink.csv")
-_CELL_FIELDS = ["dataset", "regime", "repr", "penalty", "k_total", "instance"]
+# "cell" is the driver's own key and is what identifies a cell for resumption;
+# "dataset" is the human-readable label to group and report by. They are
+# distinct because two VLM vocabularies can share a display name (LF-CBM ships
+# one for CUB and one for CIFAR-100).
+_CELL_FIELDS = ["dataset", "cell", "regime", "repr", "penalty", "k_total", "instance"]
 _HEUR_FIELDS = _CELL_FIELDS + ["algo", "k", "runtime_s", "n_oracle_calls", "subset_minimal"]
 _GS_FIELDS = _CELL_FIELDS + ["variant", "size", "runtime_s", "n_oracle_calls"]
 
@@ -101,7 +105,12 @@ def cells(regimes, penalties, only_keys) -> list[tuple[str, str, str, str, str]]
         elif regime == "backbone":
             specs = [(k, ds.display, "prob", ds.penalties) for k, ds in q2._DATASETS.items()]
         else:
-            specs = [(v, d, q3.REPR, q3.PENALTY_LIST) for v, (d, _ds) in q3.VOCABS.items()]
+            # a vocabulary's display name alone is ambiguous (LF-CBM ships one
+            # for CUB and one for CIFAR-100), so name the dataset alongside it.
+            specs = [
+                (v, f"{d} / {q3._DATASET_TITLES[ds]}", q3.REPR, q3.PENALTY_LIST)
+                for v, (d, ds) in q3.VOCABS.items()
+            ]
         for key, display, repr_name, cell_penalties in specs:
             if only_keys and key not in only_keys:
                 continue
@@ -231,7 +240,7 @@ def run_cell(regime, key, display, repr_name, penalty, lam_cache, n, workers):
 
     chunks = [ch for ch in np.array_split(idx, workers) if len(ch)]
     heur_rows, gs_rows = [], []
-    ident = {"dataset": display, "regime": regime, "repr": repr_name,
+    ident = {"dataset": display, "cell": key, "regime": regime, "repr": repr_name,
              "penalty": penalty, "k_total": k_total}
     t0 = time.perf_counter()
     with ProcessPoolExecutor(max_workers=workers, initializer=init_single_threaded_worker) as ex:
@@ -269,7 +278,7 @@ def _write(path: Path, fields: list[str], rows: list[dict]) -> None:
 
 
 def _cell_id(row: dict) -> tuple:
-    return (row["regime"], row["dataset"], row["repr"], row["penalty"])
+    return (row["regime"], row["cell"], row["repr"], row["penalty"])
 
 
 def main() -> None:
@@ -292,7 +301,7 @@ def main() -> None:
     done = {_cell_id(r) for r in heur_rows}
 
     for regime, key, display, repr_name, penalty in todo:
-        cell = (regime, display, repr_name, penalty)
+        cell = (regime, key, repr_name, penalty)
         if cell in done and not args.refit:
             print(f"[{regime}/{key}/{repr_name}/{penalty}] already in {_HEUR_PATH}, "
                   f"skipping (--refit to recompute)", flush=True)
