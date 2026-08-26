@@ -19,7 +19,6 @@ unless --refit, which also refits its (cheap, dense-only) inference layers.
 
 Usage:
     uv run python prob_vs_logit.py [dataset ...] [--refit]
-    WORKERS=64 uv run python prob_vs_logit.py cub   # BLAS threads for the fits
 """
 
 from __future__ import annotations
@@ -28,9 +27,12 @@ import os
 import sys
 from pathlib import Path
 
-_WORKERS = os.environ.get("WORKERS", "10")
+# Single-threaded BLAS, as in every other script here. Not for parallelism:
+# the dense fit on unbounded logits does not converge within max_iter, and a
+# multi-threaded reduction reorders its float summations enough to move the
+# reported F1 in the 4th decimal depending on core count.
 for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
-    os.environ.setdefault(_var, _WORKERS)
+    os.environ.setdefault(_var, "1")
 
 import numpy as np
 

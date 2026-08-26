@@ -79,7 +79,7 @@ def run_vocab(vocab: str, refit: bool = False) -> None:
     cache = load_lambda_cache()
     path = scores_path(vocab, dataset)
     if not path.exists():
-        print(f"  (skipping {vocab} -- {path} not present; run reproduce.sh Phase 1.5)",
+        print(f"  (skipping {vocab} -- {path} not present; run reproduce.sh Phase 5)",
               flush=True)
         return
     C_tr, y_tr, _C_va, _y_va, C_te, y_te = load_scores(vocab, dataset)

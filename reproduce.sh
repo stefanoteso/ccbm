@@ -345,7 +345,7 @@ run_prob_vs_logit() {
         echo "  (skipping $dataset -- CLIP features not present)"
         return
     fi
-    WORKERS="$WORKERS" $TASKSET uv run python prob_vs_logit.py "$dataset" $REFIT
+    $TASKSET uv run python prob_vs_logit.py "$dataset" $REFIT
 }
 run_prob_vs_logit celeba
 run_prob_vs_logit cub
@@ -356,7 +356,7 @@ run_prob_vs_logit wbcatt
 # The same (model, lambda) pairs Q2's dense/enet/glasso plots certify over, so
 # the table cannot drift from them. CelebA is skipped: no attribute groups.
 echo "### Phase 11: enet-vs-glasso accuracy -> results/enet_vs_glasso.csv ###"
-WORKERS="$WORKERS" $TASKSET uv run python enet_vs_glasso.py $REFIT
+$TASKSET uv run python enet_vs_glasso.py $REFIT
 
 # --- Phase 12: algorithm comparison ------------------------------------------
 # Not explanation sizes (the CDF plots cover those) but the algorithms
