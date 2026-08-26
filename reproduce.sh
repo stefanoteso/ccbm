@@ -385,13 +385,13 @@ echo "### Phase 3.5: weak-supervision inference layers (Q3; skipped if scores ar
 train_weak_vlm() {
     local dataset="$1" vocab="$2"
     local dir="models/${dataset}_weak_vlm_${vocab}"
-    # NOTE: this only checks dense/_probe (matching train_backbone's coarse
+    # NOTE: this only checks dense.pkl (matching train_backbone's coarse
     # idempotency, not per-config), so a dir populated by an OLDER run that
     # predates the group-lasso config above will be skipped here without
     # picking up grouplasso_lam*.pkl -- delete the dir or use REFIT=--refit
     # to backfill it.
-    if [ -z "$REFIT" ] && [ -f "$dir/dense.pkl" ] && [ -f "$dir/_probe.pkl" ]; then
-        echo "  $dir/{dense,_probe}.pkl already present, skipping --vlm-vocab $vocab $dataset"
+    if [ -z "$REFIT" ] && [ -f "$dir/dense.pkl" ]; then
+        echo "  $dir/dense.pkl already present, skipping --vlm-vocab $vocab $dataset"
         return
     fi
     if [ ! -f "features/${dataset}_${CLIP_MODEL_SLUG}_${vocab}_scores.npz" ]; then

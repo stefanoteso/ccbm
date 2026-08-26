@@ -44,14 +44,17 @@ _N_SAMPLE = N_SAMPLE  # per-dataset test-instance subsample size, both regimes
 _STAT_COLS = ["act", "wei", "prod", "gs"]
 
 
-def run(name: str, W, b, C_sub, y_sub, groups, k_total: int, workers: int = 10) -> dict:
+def run(name: str, W, b, C_sub, y_sub, groups, k_total: int, workers: int = 10, box=None) -> dict:
     """Parallel per-instance k*/grow_shrink over the (already-subsampled)
-    C_sub/y_sub, returning a stats row (mean/median/min/max per metric)."""
+    C_sub/y_sub, returning a stats row (mean/median/min/max per metric).
+    `box=None` defaults to [0,1] (ccbm.experiments._default_box); pass one
+    explicitly for a representation that isn't probabilities, e.g. weak-vlm's
+    raw cosine similarities live in [-1,1]."""
     print(
         f"  [{name}] dispatching {len(y_sub)} instances across {workers} workers...",
         flush=True,
     )
-    result = per_instance_kstar(W, b, C_sub, y_sub, groups, box=None, workers=workers)
+    result = per_instance_kstar(W, b, C_sub, y_sub, groups, box=box, workers=workers)
     arrs = {
         "act": result["activation"],
         "wei": result["weight"],
@@ -253,21 +256,22 @@ def _backbone_all(workers: int) -> dict[str, list[dict]]:
 # --- weak-supervision (zero-shot CLIP, train.py --vlm-vocab) regime ----------
 
 
+def _vlm_box(k: int):
+    return (np.full(k, -1.0), np.full(k, 1.0))
+
+
 def _sweep_weak_vlm(
     name, dataset, vocab, cache_dir, n_sample, seed=0, workers=10
 ) -> list[dict]:
-    """Mirrors _sweep_backbone, but "concepts" are train.py's already-
-    calibrated scores -- no probe to recompute from, no concept_f1."""
+    """Mirrors _sweep_backbone, but "concepts" are RAW cosine similarities
+    (C* = [-1,1], same as kstar_cdf_vlm.py) -- no probe, no concept_f1."""
     scores_path = Path(f"features/{dataset}_{DEFAULT_CLIP_MODEL.lower()}_{vocab}_scores.npz")
     print(f"\nLoading {name} scores ({scores_path})...", flush=True)
     with np.load(scores_path, allow_pickle=True) as d:
         scores, labels, split = d["scores"], d["labels"].astype(int), d["split"]
     is_test = split == 2
-    scores_te, y_te = scores[is_test], labels[is_test]
-
-    with open(Path(cache_dir) / "_probe.pkl", "rb") as f:
-        probe = pickle.load(f)
-    C_te = probe.calibrate(scores_te)
+    C_te, y_te = scores[is_test], labels[is_test]
+    box = _vlm_box(C_te.shape[1])
 
     rows = []
     for config in _list_configs(cache_dir):
@@ -288,6 +292,7 @@ def _sweep_weak_vlm(
             groups,
             k_total=C_te.shape[1],
             workers=workers,
+            box=box,
         )
         row["label_f1"] = lf1
         rows.append(row)

@@ -86,9 +86,9 @@ def main() -> None:
         # TRAIN split only: this filter picks which concepts enter the
         # bottleneck at all, so ranking it over test images would leak test
         # information into that architectural choice -- the same reason
-        # fit_weak_probe's calibration and load_cub's concept majority-vote
-        # are train-only. is_train excludes both val (partition 1) and test
-        # (partition 2); CUB itself has no val split, so this is just train.
+        # load_cub's concept majority-vote is train-only. is_train excludes
+        # both val (partition 1) and test (partition 2); CUB itself has no
+        # native val split, so this is just train.
         is_train = feat["split"] == 0
         top5 = np.sort(scores[is_train], axis=0)[-5:].mean(axis=0)  # (K,)
         keep = top5 > args.clip_cutoff
