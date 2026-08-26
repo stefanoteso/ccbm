@@ -4,8 +4,8 @@ from pathlib import Path
 
 import numpy as np
 
-# The backbone every reported result (train.py/sweep.py's --backbone regime,
-# and score_concepts.py's zero-shot scoring) uses.
+# The backbone every reported result (kstar_cdf.py's probes and
+# score_concepts.py's zero-shot scoring) uses.
 DEFAULT_CLIP_MODEL = "ViT-L-14-quickgelu"
 
 

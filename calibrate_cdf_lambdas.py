@@ -1,23 +1,14 @@
 """Pick the sparsity lambdas used by the Q1/Q2/Q3 CDF plots, and cache them in
 results/cdf_lambdas.json.
 
-DISTINCT from the k*-sweep TABLES' lambdas (train.py's own anchor search,
-left alone) -- those report a whole sparsity/F1 tradeoff curve, a CDF plot
-needs ONE operating point per cell.
-
 The rule:
 
     minimize   footprint(W)
     subject to label_f1 >= 0.90 * dense_label_f1
 
-`label_f1` is MACRO F1 (matches train.py's anchor search), on the VALIDATION
-split -- never test, which is what the CDFs report over, or selection would
-be optimistically biased. Falls back to test (loudly logged) only if a cell
-has no val instances at all.
-
-`footprint` = concept columns with any nonzero weight across ALL classes --
-what Prop 2's exact-zero condition speaks to, not train.py's per-class
-average support.
+`label_f1` is MACRO F1, on the VALIDATION split -- never test, which is what
+the CDFs report over, or selection would be optimistically biased. Falls back
+to test (loudly logged) only if a cell has no val instances at all.
 
 Convergence is reported but NOT part of the constraint -- it is cosmetic
 here (tracks "tol not met yet", not "model is wrong"); ties break toward the
@@ -26,7 +17,7 @@ rejected.
 
 Each cell is calibrated independently, so representations end up at
 DIFFERENT footprints -- this is "each at its own sparsest deployable point",
-not equal sparsity. The achieved footprint is stamped on every plot.
+not equal sparsity. The achieved footprint is recorded per cell in the cache.
 
 Selective CBM needs TWO lambdas (lam_w, lam_pi), calibrated on a small joint
 grid. lam_w/lam_pi are NOT the paper's published values -- those were tuned
@@ -59,16 +50,14 @@ from ccbm.cdf import (
     MAX_ITER,
     MULTINOMIAL_FITTERS,
     PENALTIES,
-    footprint,
     lam_key,
     load_lambda_cache,
     save_lambda_cache,
 )
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
-from ccbm.model import fit_inference_layer, label_f1
+from ccbm.model import label_f1
 from ccbm.selective import fit_selective_layer, gate
-from train import _dense_log_grid
 
 import kstar_cdf as q2
 import kstar_cdf_linear as q1
@@ -81,6 +70,23 @@ _SEED_LAM = 1e-5  # far below any collapse point observed across datasets
 # is a full joint fit of (W, b, o), far more expensive than one FISTA solve.
 _SELECTIVE_LAM_W = (1e-4, 8e-4, 4e-3, 2e-2)
 _SELECTIVE_LAM_PI = (1e-5, 1e-4, 1e-3)
+
+
+def footprint(W: np.ndarray) -> int:
+    """Concept columns with any nonzero weight across ALL classes -- what
+    Prop 2's exact-zero condition speaks to, and the objective below."""
+    return int(np.sum(np.any(W != 0, axis=0)))
+
+
+def _dense_log_grid(lo: float, hi: float, n: int, mid_bias: float = 1.6) -> list[float]:
+    """`n` points spanning [lo, hi], log-spaced but denser toward the middle
+    (mid_bias > 1) -- a plain geomspace can straddle the narrow F1-collapse
+    region and starve the search of distinct footprints."""
+    u = np.linspace(-1.0, 1.0, n)
+    warped = np.sign(u) * np.abs(u) ** mid_bias
+    log_lo, log_hi = np.log(lo), np.log(hi)
+    log_mid, half_span = (log_lo + log_hi) / 2, (log_hi - log_lo) / 2
+    return sorted(np.exp(log_mid + warped * half_span).tolist())
 
 
 def _fit(penalty: str, C, y, lam, max_iter: int = MAX_ITER):
@@ -145,7 +151,7 @@ def calibrate_cell(penalty, C_tr, y_tr, C_sel, y_sel, dense_f1, dense_micro, tag
     # Widen one growth step below `lo`: _bracket's cheap probe can snap `lo`
     # above the F1 cliff, making the grid miss the feasible region entirely.
     lo = lo / 3.0
-    grid = _dense_log_grid(lo, hi, n=_GRID_N)
+    grid = _dense_log_grid(lo, hi, _GRID_N)
     print(f"  [{tag}/{penalty}] bracket [{lo:.3g}, {hi:.3g}], {len(grid)} candidates...",
           flush=True)
     with ProcessPoolExecutor(max_workers=min(_WORKERS, len(grid))) as ex:
@@ -220,8 +226,8 @@ def run_linear(cache: dict) -> None:
 def run_backbone(cache: dict) -> None:
     for key, ds in q2._DATASETS.items():
         print(f"=== backbone/{key} ===", flush=True)
-        if not (ds.model_dir / "_probe.pkl").exists():
-            print(f"  (skipping {key} -- {ds.model_dir}/_probe.pkl not present)", flush=True)
+        if not feature_path(ds.key).exists():
+            print(f"  (skipping {key} -- {feature_path(ds.key)} not present)", flush=True)
             continue
         feat = load_features(feature_path(ds.key))
         tr, va = feat["split"] == 0, feat["split"] == 1

@@ -2,25 +2,22 @@
 #
 # Reproduce every table in the paper, end to end.
 #
-#   Table 1 (dataset statistics)      -- computed inline (Phase 0)
-#   Table 2 (no-backbone k*)          -- results/kstar_sweep.csv
-#                                        + results/<dataset>_no_backbone.csv
-#   Table 3 (real-backbone k*)        -- results/kstar_sweep_backbone.csv
-#   Table 4 (Q3: weak-vlm k*)         -- results/kstar_sweep_weak_vlm.csv
+#   Table 1 (dataset statistics)  -- computed inline (Phase 0)
+#   Q1/Q2/Q3 k*-CDF plots         -- plots/kstar_cdf*.pdf
+#   Accuracy tables (appendix)    -- results/{prob_vs_logit,enet_vs_glasso}.{csv,tex}
+#   Algorithm comparison          -- results/algo_{heuristics,growshrink}.csv
 #
-# --lasso-lam / --group-lasso-lam are left unset below, so train.py's own
-# auto anchor search (_pick_lam) picks the F1-anchored sparsity grid inline
-# against each run's actual training data -- see train.py's module docstring.
+# Sparsity lambdas are not hardcoded: calibrate_cdf_lambdas.py (Phase 5.4)
+# picks one operating point per cell and caches it in results/cdf_lambdas.json.
 #
-# Heavy compute uses WORKERS cores (taskset + train.py/sweep.py's --workers;
+# Heavy compute uses WORKERS cores (taskset + the WORKERS env var;
 # default 10, set e.g. WORKERS=64 on a bigger machine). CLIP feature
 # extraction is skipped when the .npz already exists (it is deterministic and,
-# for CelebA, multi-hour). Every phase below is idempotent by default: a
-# dataset/regime already fully trained (train.py) or already summarized
-# (sweep.py's CSVs) is skipped entirely, not just internally resumed -- so
-# re-running this script after adding a new dataset/phase doesn't redo
-# earlier ones.  Set REFIT=--refit to force a full refit/resweep from
-# scratch instead:  REFIT=--refit ./reproduce.sh
+# for CelebA, multi-hour). Every phase below is idempotent by
+# default: work whose output is already on disk is skipped, so re-running
+# this script after adding a new dataset/phase doesn't redo earlier ones.
+# Set REFIT=--refit to force a full refit from scratch instead:
+#   REFIT=--refit ./reproduce.sh
 #
 # Datasets: cub, celeba, car, mushroom, nursery, derm7pt, wbcatt (see
 # ccbm.data.DATASETS/BACKBONE_DATASETS). Phase -1 below downloads everything
@@ -29,12 +26,11 @@
 #     source is a Google-Drive share with no stable scriptable URL).
 #   * Derm7pt needs a registration form at derm.cs.sfu.ca (a username/
 #     password are emailed manually) -- there is no anonymous download.
-# Every later phase SKIPS a dataset gracefully (train.py/sweep.py raise
-# FileNotFoundError, caught per-dataset) if its data isn't present, so a
-# missing CelebA/Derm7pt doesn't block the rest of the pipeline.
+# Every later phase SKIPS a dataset gracefully if its data isn't present, so
+# a missing CelebA/Derm7pt doesn't block the rest of the pipeline.
 #
 # Usage:  ./reproduce.sh                  # download what's missing, fit/sweep whatever's missing
-#         REFIT=--refit ./reproduce.sh    # force a full refit/resweep, ignoring caches
+#         REFIT=--refit ./reproduce.sh    # force a full refit, ignoring caches
 #         WORKERS=64 ./reproduce.sh       # use 64 cores instead of the default 10
 #         SKIP_DOWNLOAD=1 ./reproduce.sh  # skip Phase -1 entirely
 
@@ -262,7 +258,7 @@ for name, key in [("CUB", "cub"), ("CelebA", "celeba"),
         int((d.split == 0).sum()), int((d.split == 1).sum()), int((d.split == 2).sum()))
 PY
 
-# --- Phase 1: CLIP features (needed for the real-backbone table only) --------
+# --- Phase 1: CLIP features (needed for the real-backbone regime only) -------
 echo "### Phase 1: CLIP feature extraction (skipped if already cached, or if the dataset's images aren't present) ###"
 # ViT-L-14-quickgelu (OpenAI's original weights) is what every reported
 # result/table uses -- see ccbm.features.DEFAULT_CLIP_MODEL.
@@ -327,112 +323,11 @@ score_concepts labo_cub_filtered.txt
 score_concepts lfcbm_cifar100_filtered.txt 0.25 cifar100
 score_concepts labo_cifar100_filtered.txt "" cifar100
 
-# --- Phase 2: no-backbone inference layers (Table 2 Support/Footprint + models)
-echo "### Phase 2: no-backbone inference layers (skipped per-dataset if its data isn't present) ###"
-train_no_backbone() {
-    local dataset="$1" data_dir="$2" marker="$3"
-    local csv="results/${dataset}_no_backbone.csv"
-    # >1 line (not just -f): train.py writes the header immediately but
-    # appends rows only as each config finishes, so a run killed during
-    # _pick_lam's anchor search (before the first config fits) leaves a
-    # header-only CSV -- `-f` alone would treat that as "already done" and
-    # skip this dataset forever on every future run.
-    if [ -z "$REFIT" ] && [ -f "$csv" ] && [ "$(wc -l < "$csv")" -gt 1 ]; then
-        echo "  $csv already present with data, skipping $dataset"
-        return
-    fi
-    if [ ! -e "datasets/$data_dir/$marker" ]; then
-        echo "  (skipping $dataset -- datasets/$data_dir/$marker not present)"
-        return
-    fi
-    $TASKSET uv run python train.py $REFIT --workers "$WORKERS" --dataset "$dataset"
-}
-train_no_backbone cub CUB_200_2011 attributes.txt
-train_no_backbone car car_evaluation car.data
-train_no_backbone mushroom mushroom agaricus-lepiota.data
-train_no_backbone nursery nursery nursery.data
-train_no_backbone celeba CelebA list_attr_celeba.csv
-train_no_backbone derm7pt Derm7pt meta/meta.csv
-train_no_backbone wbcatt WBCAtt pbc_attr_v1_train.csv
-
-# --- Phase 3: real-backbone concept probe + inference layers (Table 3 models) -
-echo "### Phase 3: real-backbone concept probe + inference layers (skipped per-dataset if its features aren't present) ###"
-train_backbone() {
-    local dataset="$1"
-    if [ -z "$REFIT" ] && [ -f "models/${dataset}_backbone/dense.pkl" ] && [ -f "models/${dataset}_backbone/_probe.pkl" ]; then
-        echo "  models/${dataset}_backbone/{dense,_probe}.pkl already present, skipping --backbone $dataset"
-        return
-    fi
-    if [ ! -f "features/${dataset}_${CLIP_MODEL_SLUG}_clip.npz" ]; then
-        echo "  (skipping --backbone $dataset -- features/${dataset}_${CLIP_MODEL_SLUG}_clip.npz not present)"
-        return
-    fi
-    $TASKSET uv run python train.py $REFIT --workers "$WORKERS" --backbone --dataset "$dataset"
-}
-train_backbone cub
-train_backbone celeba
-train_backbone derm7pt
-train_backbone wbcatt
-
-# --- Phase 3.5: weak-supervision (zero-shot CLIP) inference layers (Table 4, Q3) --
-# train.py auto-picks dense + Lasso + group-lasso lambda grids (see its
-# _pick_lam's need_glasso): group-lasso is fit here too, even though this
-# vocabulary has no one-hot attribute groups, because ccbm.group_lasso's
-# grouping is always "one concept's weight column across all classes" --
-# well-defined and non-degenerate for CUB's 200-way multiclass target
-# regardless of the vocabulary's (lack of) semantic structure.
-echo "### Phase 3.5: weak-supervision inference layers (Q3; skipped if scores aren't present) ###"
-train_weak_vlm() {
-    local dataset="$1" vocab="$2"
-    local dir="models/${dataset}_weak_vlm_${vocab}"
-    # NOTE: this only checks dense.pkl (matching train_backbone's coarse
-    # idempotency, not per-config), so a dir populated by an OLDER run that
-    # predates the group-lasso config above will be skipped here without
-    # picking up grouplasso_lam*.pkl -- delete the dir or use REFIT=--refit
-    # to backfill it.
-    if [ -z "$REFIT" ] && [ -f "$dir/dense.pkl" ]; then
-        echo "  $dir/dense.pkl already present, skipping --vlm-vocab $vocab $dataset"
-        return
-    fi
-    if [ ! -f "features/${dataset}_${CLIP_MODEL_SLUG}_${vocab}_scores.npz" ]; then
-        echo "  (skipping --vlm-vocab $vocab $dataset -- features/${dataset}_${CLIP_MODEL_SLUG}_${vocab}_scores.npz not present)"
-        return
-    fi
-    $TASKSET uv run python train.py $REFIT --workers "$WORKERS" --vlm-vocab "$vocab" --dataset "$dataset"
-}
-train_weak_vlm cub lfcbm_cub_filtered
-train_weak_vlm cub vlgcbm_cub_filtered
-train_weak_vlm cub labo_cub_filtered
-train_weak_vlm cifar100 lfcbm_cifar100_filtered
-train_weak_vlm cifar100 labo_cifar100_filtered
-
-# --- Phase 4: k*/grow-shrink sweeps (Table 2 + Table 3 + Table 4 k* columns) -
-# sweep.py skips any dataset whose models/features aren't present, per-dataset;
-# rewrites its whole output CSV every invocation (no per-dataset resumption), so
-# skip the invocation entirely if that CSV already exists and REFIT wasn't forced.
-echo "### Phase 4: k*/grow-shrink sweeps ###"
-run_sweep() {
-    local extra_args="$1" out="$2"
-    if [ -z "$REFIT" ] && [ -f "$out" ]; then
-        echo "  $out already present, skipping (sweep.py $extra_args)"
-        return
-    fi
-    $TASKSET uv run python sweep.py --workers "$WORKERS" $extra_args
-}
-run_sweep "" "results/kstar_sweep.csv"                 # -> Table 2
-run_sweep "--backbone" "results/kstar_sweep_backbone.csv"  # -> Table 3
-run_sweep "--weak-vlm" "results/kstar_sweep_weak_vlm.csv"  # -> Table 4 (Q3)
-
-# --- Phase 5: sparsity plots -------------------------------------------------
-echo "### Phase 5: plots -> paper/figures/kstar_*.pdf ###"
-uv run python plot_kstar_sparsity.py
-
 # --- Phase 5.4: CDF-plot lambda calibration ----------------------------------
 # One operating point per (regime, dataset, repr, penalty) cell: the sparsest
 # lambda keeping macro label F1 within 10% of that cell's dense fit. ~60 cells
 # across Q1-Q3, so they live in results/cdf_lambdas.json rather than being
-# hardcoded -- see calibrate_cdf_lambdas.py. DISTINCT from the lambdas in the
-# k*-sweep tables (Phase 4), which come from train.py's own anchor search.
+# hardcoded -- see calibrate_cdf_lambdas.py.
 #
 # The cache is extended, never clobbered, and checkpointed after each regime,
 # so an interrupted run keeps what it finished. Fits are deterministic, so the
@@ -460,10 +355,12 @@ fi
 # added -- exactly what happened when the "relu" repr was introduced alongside
 # the already-present prob/logit ones.
 echo "### Phase 5.5 (Q2): real-backbone k*-CDF plots -> plots/kstar_cdf_*.pdf ###"
+# The concept probes themselves are fit (and cached under
+# models/<dataset>_backbone/) by kstar_cdf.py on first use.
 run_kstar_cdf() {
     local dataset="$1"
-    if [ ! -f "models/${dataset}_backbone/_probe.pkl" ]; then
-        echo "  (skipping $dataset -- models/${dataset}_backbone/_probe.pkl not present)"
+    if [ ! -f "features/${dataset}_${CLIP_MODEL_SLUG}_clip.npz" ]; then
+        echo "  (skipping $dataset -- CLIP features not present)"
         return
     fi
     WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf.py "$dataset" $REFIT
@@ -475,9 +372,8 @@ run_kstar_cdf wbcatt
 
 # --- Phase 5.45 (Q1): pure-linear k*-CDF plots (control for Q2) -------------
 # No backbone and no representation axis: the inference layer is fit directly
-# on ground-truth binary concepts (both the UCI sets AND the no-backbone
-# variant of CUB/CelebA/Derm7pt/WBCAtt -- the same data as
-# results/<dataset>_no_backbone.csv, Phase 2 above), so C* is the declared
+# on ground-truth binary concepts (both the UCI sets AND the backbone-free
+# variant of CUB/CelebA/Derm7pt/WBCAtt), so C* is the declared
 # [0,1] box plus a simplex per real one-hot attribute group. This is the
 # CONTROL for Phase 5.5's Q2: it establishes that compact AXps exist at all
 # once the representation is bounded and declared, before Q2 shows what
@@ -510,8 +406,8 @@ WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf_vlm.py \
 echo "### Phase 5.6: prob-vs-logit accuracy/NLL -> results/prob_vs_logit.csv ###"
 run_prob_vs_logit() {
     local dataset="$1"
-    if [ ! -f "models/${dataset}_backbone/_probe.pkl" ]; then
-        echo "  (skipping $dataset -- models/${dataset}_backbone/_probe.pkl not present)"
+    if [ ! -f "features/${dataset}_${CLIP_MODEL_SLUG}_clip.npz" ]; then
+        echo "  (skipping $dataset -- CLIP features not present)"
         return
     fi
     WORKERS="$WORKERS" $TASKSET uv run python prob_vs_logit.py "$dataset" $REFIT
@@ -521,8 +417,8 @@ run_prob_vs_logit cub
 run_prob_vs_logit derm7pt
 run_prob_vs_logit wbcatt
 
-echo "### DONE. Tables:"
-echo "  Table 1 -> printed above (Phase 0)"
-echo "  Table 2 -> results/kstar_sweep.csv + results/<dataset>_no_backbone.csv"
-echo "  Table 3 -> results/kstar_sweep_backbone.csv"
-echo "  Table 4 -> results/kstar_sweep_weak_vlm.csv"
+echo "### DONE. Outputs:"
+echo "  Table 1                 -> printed above (Phase 0)"
+echo "  k*-CDF plots (Q1/Q2/Q3) -> plots/kstar_cdf*.pdf"
+echo "  Accuracy tables         -> results/{prob_vs_logit,enet_vs_glasso}.{csv,tex}"
+echo "  Algorithm comparison    -> results/algo_{heuristics,growshrink}.csv"

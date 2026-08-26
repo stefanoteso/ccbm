@@ -10,7 +10,8 @@ behaviour of any single function.
 import numpy as np
 import pytest
 
-from ccbm.cdf import ALPHA, DENSE_LAM, PENALTIES, footprint, lam_key
+from calibrate_cdf_lambdas import footprint
+from ccbm.cdf import ALPHA, DENSE_LAM, PENALTIES, lam_key
 from ccbm.data import DATASETS, ensure_val_split
 from ccbm.group_lasso import (
     _elastic_net_soft_threshold,
@@ -262,8 +263,8 @@ def test_pool_workers_are_pinned_to_a_single_thread(monkeypatch):
 # --- per-cell sample size ----------------------------------------------------
 def test_n_sample_override_applies_only_to_the_cells_that_declare_it():
     """LaBo runs at a reduced sample size; every other cell must be
-    unaffected, and the override must be reachable from both consumers
-    (sweep.py and kstar_cdf_vlm.py) so they can't disagree."""
+    unaffected, and the override must be reachable from every consumer so
+    they can't disagree."""
     from ccbm.cdf import N_SAMPLE, N_SAMPLE_OVERRIDES, n_sample_for
 
     assert n_sample_for("labo_cub_filtered") < N_SAMPLE

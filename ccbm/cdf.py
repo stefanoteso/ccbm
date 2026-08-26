@@ -35,7 +35,7 @@ from ccbm.group_lasso import (
     fit_lasso_layer,
     fit_lasso_multinomial,
 )
-from ccbm.model import fit_inference_layer, label_f1
+from ccbm.model import fit_inference_layer
 from ccbm.parallel import init_single_threaded_worker
 
 OUT_DIR = Path("plots")
@@ -47,7 +47,7 @@ SEED = 0
 WORKERS = int(os.environ.get("WORKERS", "10"))
 
 # Cells too expensive to certify at N_SAMPLE. Lives here, not in a driver, so
-# sweep.py and kstar_cdf_vlm.py can't report different n for the same cell.
+# every consumer reports the same n for the same cell.
 # LaBo: ~10k concepts with k* at ~95% of them, so grow_shrink costs ~24
 # min/instance. k* is tightly concentrated there, so 100 instances suffice.
 N_SAMPLE_OVERRIDES = {"labo_cub_filtered": 100}
@@ -96,13 +96,6 @@ PENALTIES: dict[str, callable] = {
         C, y, lam, alpha=ALPHA, max_iter=MAX_ITER, verbose=False
     ),
 }
-
-
-def footprint(W: np.ndarray) -> int:
-    """Concept columns with any nonzero weight across ALL classes -- what
-    Prop 2's exact-zero condition speaks to. NOT train.py's per-class
-    average support."""
-    return int(np.sum(np.any(W != 0, axis=0)))
 
 
 # --- lambda cache ------------------------------------------------------------
@@ -167,7 +160,7 @@ def _process_chunk(W, b, groups, box, C_chunk, y_chunk):
 def per_instance_kstar(W, b, C, y, groups, box, workers: int = WORKERS) -> dict[str, np.ndarray]:
     """Per-instance k* (three heuristics) and grow-shrink's best-of-3-seed
     size, under the SAME box and groups so the four plot series are
-    comparable. "gs_seed" is for sweep.py's stats; the plot scripts ignore it.
+    comparable. "gs_seed" is for algo_compare.py; the plot scripts ignore it.
     """
     chunks = [c for c in np.array_split(np.arange(len(y)), workers) if len(c)]
     results: list[dict | None] = [None] * len(y)
@@ -210,9 +203,6 @@ def plot_cdf(kstars: dict[str, np.ndarray], k_total: int, title: str, out_path: 
     ax.set_ylim(-0.02, 1.02)
     ax.set_title(title, fontsize=9)
     if subtitle:
-        # Achieved footprint / F1 / n, so a reader can check that a
-        # cross-representation comparison is not just a sparsity difference
-        # (each cell is calibrated independently, so footprints DO differ).
         ax.text(0.98, 0.02, subtitle, transform=ax.transAxes, fontsize=6,
                 ha="right", va="bottom", color="#555555")
     ax.legend(fontsize=8, loc="lower right")
@@ -224,10 +214,10 @@ def plot_cdf(kstars: dict[str, np.ndarray], k_total: int, title: str, out_path: 
     print(f"  wrote {out_path}", flush=True)
 
 
-def subtitle(fp: int, k_total: int, f1: float, n_note: str, lam: float, suffix: str = "") -> str:
+def subtitle(n_note: str, lam: float, suffix: str = "") -> str:
     """plot_cdf subtitle. `n_note` is the whole "n=..." fragment (Q1 may add a
     distinct-row count); `suffix` is appended verbatim (Q3's box)."""
-    return f"footprint {fp}/{k_total}  macro-F1 {f1:.3f}  {n_note}  $\\lambda$={lam:.4g}{suffix}"
+    return f"{n_note}  $\\lambda$={lam:.4g}{suffix}"
 
 
 def run_cell(
@@ -239,7 +229,6 @@ def run_cell(
     C_tr: np.ndarray,
     y_tr: np.ndarray,
     C_te: np.ndarray,
-    y_te: np.ndarray,
     groups: list,
     box,
     idx: np.ndarray,
@@ -250,15 +239,10 @@ def run_cell(
     tag: str,
     n_note: str | None = None,
     subtitle_suffix: str = "",
-    cached_path: Path | None = None,
 ) -> None:
-    """One CDF cell: skip-if-plotted -> resolve lambda -> fit (or load
-    `cached_path`) -> evaluate -> k*/grow-shrink -> plot. Returns silently if
-    already plotted or if the lambda is missing from the cache.
-
-    `cached_path` is only safe for cells train.py fit at the same lambda --
-    its sparse lambdas differ from the CDF's calibrated ones.
-    """
+    """One CDF cell: skip-if-plotted -> resolve lambda -> fit (cached on disk)
+    -> k*/grow-shrink -> plot. Returns silently if already plotted or if the
+    lambda is missing from the cache."""
     if out_path.exists() and not refit:
         print(f"[{tag}] {out_path} present, skipping (--refit to recompute)", flush=True)
         return
@@ -273,24 +257,16 @@ def run_cell(
             return
         lam = entry["lam"]
 
-    fp = fit_cache_path(regime, key, repr_name, penalty)
-    if cached_path is not None and cached_path.exists():
-        print(f"[{tag}] loading cached {cached_path}", flush=True)
-        with open(cached_path, "rb") as f:
-            model = pickle.load(f)
-        W, b = model.W, model.b
-    elif fp.exists() and not refit:
-        print(f"[{tag}] loading cached fit from {fp}", flush=True)
-        W, b = load_or_fit(penalty, C_tr, y_tr, lam, fp)
+    cache_path = fit_cache_path(regime, key, repr_name, penalty)
+    if cache_path.exists() and not refit:
+        print(f"[{tag}] loading cached fit from {cache_path}", flush=True)
+        W, b = load_or_fit(penalty, C_tr, y_tr, lam, cache_path)
     else:
         print(f"[{tag}] fitting (lam={lam:.6g})...", flush=True)
-        W, b = load_or_fit(penalty, C_tr, y_tr, lam, fp, refit=True)
+        W, b = load_or_fit(penalty, C_tr, y_tr, lam, cache_path, refit=True)
 
     y_hat = np.argmax(C_te @ W.T + b, axis=1)
-    f1 = label_f1(y_te, y_hat)
-    fp = footprint(W)
-    print(f"[{tag}] footprint={fp}/{k} macro-F1={f1:.4f}; computing k* on "
-          f"{len(idx)} instances...", flush=True)
+    print(f"[{tag}] computing k* on {len(idx)} instances...", flush=True)
     kstars = per_instance_kstar(W, b, C_te[idx], y_hat[idx], groups, box)
-    subtitle_text = subtitle(fp, k, f1, n_note or f"n={len(idx)}", lam, subtitle_suffix)
+    subtitle_text = subtitle(n_note or f"n={len(idx)}", lam, subtitle_suffix)
     plot_cdf(kstars, k_total=k, title=title, out_path=out_path, subtitle=subtitle_text)

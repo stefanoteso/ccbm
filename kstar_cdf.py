@@ -43,7 +43,6 @@ import numpy as np
 
 from ccbm.cdf import (
     OUT_DIR,
-    footprint,
     lam_key,
     load_lambda_cache,
     per_instance_kstar,
@@ -72,11 +71,6 @@ class DatasetConfig:
     model_dir: Path
     has_real_groups: bool  # False only for CelebA: no attribute categories at all
     penalties: tuple[str, ...] = field(default=_ALL_PENALTIES)
-    # Filename of the cached prob-side model per penalty, when one exists from
-    # train.py. Only "dense" is reliably present for every dataset; sparse
-    # cached models were fit at train.py's own lambdas, which are NOT the
-    # CDF lambdas, so they are deliberately not reused here.
-    cached_dense: str = "dense.pkl"
 
 
 _DATASETS = {
@@ -97,26 +91,35 @@ _REPR_TITLES = {
 }
 
 
+def _load_or_fit_probe(path: Path, Z_tr, C_gt_tr, groups: list) -> "object":
+    """Cached concept probe at `path`, fit on the train split if absent.
+    Probes are expensive (one logistic regression per concept/group) and are
+    shared by every cell of every script, so they live on disk."""
+    if path.exists():
+        print(f"  loading cached concept probe from {path}", flush=True)
+        with open(path, "rb") as f:
+            return pickle.load(f)
+    print(f"  fitting concept probe ({len(groups)} one-hot groups) -> {path}...", flush=True)
+    probe = fit_concept_probe(Z_tr, C_gt_tr, groups=groups)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        pickle.dump(probe, f)
+    return probe
+
+
 def load_probes(ds: DatasetConfig, Z_tr: np.ndarray, C_gt_tr: np.ndarray):
     """(prob_probe, raw_probe). For datasets with real attribute groups the
     unbounded representations use a SEPARATE independently-fit probe
     (groups=[]) so that "logit" really is the fully unstructured endpoint
     rather than the grouped probe's per-class decision scores. CelebA has no
     groups at all, so one probe serves both."""
-    with open(ds.model_dir / "_probe.pkl", "rb") as f:
-        prob_probe = pickle.load(f)
+    groups = _real_groups(ds)
+    prob_probe = _load_or_fit_probe(ds.model_dir / "_probe.pkl", Z_tr, C_gt_tr, groups)
     if not ds.has_real_groups:
         return prob_probe, prob_probe
-    path = ds.model_dir / "_probe_independent.pkl"
-    if path.exists():
-        print(f"  loading cached independent (groups=[]) probe from {path}", flush=True)
-        with open(path, "rb") as f:
-            return prob_probe, pickle.load(f)
-    print("  fitting independent (groups=[]) concept probe for the unbounded variants...",
-          flush=True)
-    raw_probe = fit_concept_probe(Z_tr, C_gt_tr, groups=[])
-    with open(path, "wb") as f:
-        pickle.dump(raw_probe, f)
+    raw_probe = _load_or_fit_probe(
+        ds.model_dir / "_probe_independent.pkl", Z_tr, C_gt_tr, []
+    )
     return prob_probe, raw_probe
 
 
@@ -132,14 +135,18 @@ def repr_matrices(prob_probe, raw_probe, Z) -> dict[str, np.ndarray]:
     }
 
 
+def _real_groups(ds: DatasetConfig) -> list:
+    """The dataset's one-hot attribute groups; [] for CelebA, which has none."""
+    if not ds.has_real_groups:
+        return []
+    loader, default_root = DATASETS[ds.key]
+    return loader(default_root).attribute_groups
+
+
 def cert_geometry(ds: DatasetConfig, k: int) -> dict[str, tuple]:
     """{repr: (cert_groups, box)}. `box=None` means ccbm.experiments' default
     [0,1] plus the simplex on each group in cert_groups."""
-    if ds.has_real_groups:
-        loader, default_root = DATASETS[ds.key]
-        real_groups = loader(default_root).attribute_groups
-    else:
-        real_groups = []
+    real_groups = _real_groups(ds)
     return {
         "prob": (real_groups, None),
         "logit": ([], (np.full(k, -np.inf), np.full(k, np.inf))),
@@ -171,18 +178,13 @@ def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
 
     for repr_name, (C_tr, C_te, cert_groups, box) in reprs.items():
         for penalty in ds.penalties:
-            cached = ds.model_dir / ds.cached_dense
             run_cell(
                 regime=REGIME, key=ds.key, repr_name=repr_name, penalty=penalty,
-                C_tr=C_tr, y_tr=y_tr, C_te=C_te, y_te=y_te,
+                C_tr=C_tr, y_tr=y_tr, C_te=C_te,
                 groups=cert_groups, box=box, idx=idx, cache=cache,
                 out_path=OUT_DIR / f"kstar_cdf_{ds.key}_{repr_name}_{penalty}.pdf",
                 title=f"{ds.display}, {_REPR_TITLES[repr_name]} ({penalty})",
                 refit=refit, tag=f"{ds.key}/{repr_name}/{penalty}",
-                # train.py's dense.pkl was fit at the same lam=1.0 CDF_LAM
-                # uses, so it's a valid shortcut only for prob/dense -- sparse
-                # cached models used train.py's own lambdas, not the CDF's.
-                cached_path=cached if (repr_name == "prob" and penalty == "dense") else None,
             )
 
     _run_selective(ds, raw_probe, Z_tr, y_tr, Z_te, y_te, idx, cache, refit)
@@ -218,14 +220,14 @@ def _run_selective(ds, raw_probe, Z_tr, y_tr, Z_te, y_te, idx, cache, refit) -> 
     # The c-space adversary is unbounded; pushing that through the gate gives
     # [0, +inf) per concept -- exact, since pi maps a box onto a box.
     box = gate_box((np.full(k, -np.inf), np.full(k, np.inf)), res.o)
-    print(f"[{ds.key}/selective/enet] footprint={footprint(res.W)}/{k} macro-F1={f1:.4f} "
+    print(f"[{ds.key}/selective/enet] macro-F1={f1:.4f} "
           f"active_frac={float((C_te > res.o).mean()):.3f}; computing k* on "
           f"{len(idx)} instances...", flush=True)
     kstars = per_instance_kstar(res.W, res.b, P_te[idx], y_hat[idx], [], box)
     plot_cdf(kstars, k_total=k,
              title=f"{ds.display}, {_REPR_TITLES['selective']} (enet)",
              out_path=out_path,
-             subtitle=cdf_subtitle(footprint(res.W), k, f1, f"n={len(idx)}", lam_w))
+             subtitle=cdf_subtitle(f"n={len(idx)}", lam_w))
 
 
 def main() -> None:

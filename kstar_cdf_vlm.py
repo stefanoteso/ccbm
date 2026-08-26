@@ -100,7 +100,7 @@ def run_vocab(vocab: str, refit: bool = False) -> None:
     for penalty in PENALTY_LIST:
         run_cell(
             regime=REGIME, key=vocab, repr_name=REPR, penalty=penalty,
-            C_tr=C_tr, y_tr=y_tr, C_te=C_te, y_te=y_te,
+            C_tr=C_tr, y_tr=y_tr, C_te=C_te,
             groups=[], box=box, idx=idx, cache=cache,
             out_path=OUT_DIR / f"kstar_cdf_vlm_{vocab}_{penalty}.pdf",
             title=f"{display} vocabulary on {_DATASET_TITLES[dataset]} ({penalty})",

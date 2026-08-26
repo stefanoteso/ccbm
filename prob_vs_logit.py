@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import csv
 import os
-import pickle
 import sys
 from pathlib import Path
 
@@ -37,8 +36,8 @@ from sklearn.metrics import f1_score
 
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
-from ccbm.cdf import DENSE_LAM, PENALTIES
-from kstar_cdf import _DATASETS, cert_geometry, load_probes, repr_matrices
+from ccbm.cdf import DENSE_LAM, fit_cache_path, load_or_fit
+from kstar_cdf import REGIME, _DATASETS, cert_geometry, load_probes, repr_matrices
 
 _CSV_PATH = Path("results/prob_vs_logit.csv")
 _TEX_PATH = Path("results/prob_vs_logit.tex")
@@ -102,15 +101,10 @@ def run_dataset(ds, refit: bool = False) -> list[dict]:
     rows = []
     for repr_name, (C_tr, C_te) in reprs.items():
         lam = DENSE_LAM
-        cached_path = ds.model_dir / ds.cached_dense
-        if repr_name == "prob" and cached_path.exists():
-            with open(cached_path, "rb") as f:
-                model = pickle.load(f)
-            W, b = model.W, model.b
-        else:
-            print(f"[{ds.key}/{repr_name}/dense] fitting (lam={lam})...")
-            W, b = PENALTIES["dense"](C_tr, y_tr, lam)
-
+        W, b = load_or_fit(
+            "dense", C_tr, y_tr, lam,
+            fit_cache_path(REGIME, ds.key, repr_name, "dense"), refit=refit,
+        )
         y_hat_te = np.argmax(C_te @ W.T + b, axis=1)
         label_f1 = float(f1_score(y_te, y_hat_te, average="micro", zero_division=0))
         rows.append({

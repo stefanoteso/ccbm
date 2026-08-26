@@ -1,4 +1,4 @@
-"""Shared helpers for the k*/grow_shrink experiment driver (sweep.py)."""
+"""Shared helpers for the k*/grow_shrink drivers (ccbm.cdf)."""
 
 from __future__ import annotations
 

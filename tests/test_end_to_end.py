@@ -1,17 +1,17 @@
 """Exercises the certification logic end-to-end on tiny synthetic data
-(mirrors what the sweep scripts do to a real trained model + CUB features),
+(mirrors what the CDF scripts do to a real fitted probe + CLIP features),
 to catch integration bugs without needing torch/CLIP/CUB."""
 
 import numpy as np
 
-from ccbm.adapter import TrainedCBM
 from ccbm.certify import min_universal_caxp
 from ccbm.heuristics import topk_activation, topk_product, topk_weight
 from ccbm.model import fit_concept_probe, fit_inference_layer
 from ccbm.oracle import grow_shrink, oracle
 
 
-def _toy_adapter(n=300, d=6, k=8, m=5, seed=0):
+def _toy_model(n=300, d=6, k=8, m=5, seed=0):
+    """(W, b, groups, C_te, y_hat_te) for a probe-backed toy CBM."""
     rng = np.random.default_rng(seed)
     concept_W = rng.normal(size=(k, d))
     Z = rng.normal(size=(n, d))
@@ -31,53 +31,46 @@ def _toy_adapter(n=300, d=6, k=8, m=5, seed=0):
     split = n * 3 // 4
     probe = fit_concept_probe(Z[:split], C[:split], groups=groups)
     W, b = fit_inference_layer(probe.logits(Z[:split]), y[:split], sparse=False)
-    adapter = TrainedCBM(concept_probe=probe, W=W, b=b, concept_groups=groups)
-    return adapter, Z[split:]
+    C_te = probe.logits(Z[split:])
+    return W, b, groups, C_te, np.argmax(C_te @ W.T + b, axis=1)
 
 
 def test_q1_style_pipeline_runs_and_produces_sane_fractions():
-    adapter, Z_te = _toy_adapter()
-    C_hat = adapter.concepts(Z_te)
-    y_hat = adapter.predict_batch(C_hat)
-    l, u = np.zeros(C_hat.shape[1]), np.ones(C_hat.shape[1])
+    W, b, groups, C_te, y_hat = _toy_model()
+    l, u = np.zeros(C_te.shape[1]), np.ones(C_te.shape[1])
 
     k = 3
     results = []
-    for c, y in zip(C_hat, y_hat):
+    for c, y in zip(C_te, y_hat):
         y = int(y)
-        mu = min_universal_caxp(adapter.W, adapter.b, y)
-        for E in (topk_activation(c, k), topk_weight(adapter.W[y], k), topk_product(c, adapter.W[y], k)):
+        mu = min_universal_caxp(W, b, y)
+        for E in (topk_activation(c, k), topk_weight(W[y], k), topk_product(c, W[y], k)):
             universal = mu.issubset(set(E))
-            res = oracle(set(E), adapter.W, adapter.b, y, c, l, u, groups=adapter.concept_groups)
+            res = oracle(set(E), W, b, y, c, l, u, groups=groups)
             results.append((universal, res.is_weak_caxp))
 
     fracs = np.mean(results, axis=0)
     assert 0.0 <= fracs[0] <= 1.0
     assert 0.0 <= fracs[1] <= 1.0
     # oracle over the [0,1] box should never be *less* permissive than universal.
-    universal_flags = [u for u, _ in results]
-    natural_flags = [n for _, n in results]
-    for uf, nf in zip(universal_flags, natural_flags):
+    for uf, nf in results:
         if uf:
             assert nf
 
 
 def test_q2_style_pipeline_produces_valid_weak_caxps():
-    adapter, Z_te = _toy_adapter()
-    C_hat = adapter.concepts(Z_te)
-    y_hat = adapter.predict_batch(C_hat)
-    l, u = np.zeros(C_hat.shape[1]), np.ones(C_hat.shape[1])
+    W, b, groups, C_te, y_hat = _toy_model()
+    l, u = np.zeros(C_te.shape[1]), np.ones(C_te.shape[1])
 
-    for c, y in list(zip(C_hat, y_hat))[:10]:
+    for c, y in list(zip(C_te, y_hat))[:10]:
         y = int(y)
-        E_natural = grow_shrink(adapter.W, adapter.b, y, c, l, u, groups=adapter.concept_groups)
-        assert oracle(set(E_natural), adapter.W, adapter.b, y, c, l, u, groups=adapter.concept_groups).is_weak_caxp
+        E_natural = grow_shrink(W, b, y, c, l, u, groups=groups)
+        assert oracle(set(E_natural), W, b, y, c, l, u, groups=groups).is_weak_caxp
 
-        E_universal = min_universal_caxp(adapter.W, adapter.b, y)
-        assert min_universal_caxp(adapter.W, adapter.b, y).issubset(E_universal)
+        E_universal = min_universal_caxp(W, b, y)
         # E_universal, having no bound at all on free concepts, must also be
         # sufficient under the (tighter) finite natural box.
-        assert oracle(E_universal, adapter.W, adapter.b, y, c, l, u, groups=adapter.concept_groups).is_weak_caxp
+        assert oracle(E_universal, W, b, y, c, l, u, groups=groups).is_weak_caxp
 
 
 def test_group_aware_universal_is_no_larger_than_group_unaware():
@@ -87,18 +80,16 @@ def test_group_aware_universal_is_no_larger_than_group_unaware():
     constrained (one-hot simplex, not fully independent free concepts), so the
     group-aware universal CAXp should never need MORE concepts than the
     group-unaware one."""
-    adapter, Z_te = _toy_adapter()
-    C_hat = adapter.concepts(Z_te)
-    y_hat = adapter.predict_batch(C_hat)
-    k = adapter.W.shape[1]
+    W, b, groups, C_te, y_hat = _toy_model()
+    k = W.shape[1]
     l_inf, u_inf = np.full(k, -np.inf), np.full(k, np.inf)
 
-    for c, y in list(zip(C_hat, y_hat))[:10]:
+    for c, y in list(zip(C_te, y_hat))[:10]:
         y = int(y)
-        E_group_unaware = min_universal_caxp(adapter.W, adapter.b, y)
-        E_group_aware = grow_shrink(adapter.W, adapter.b, y, c, l_inf, u_inf, groups=adapter.concept_groups)
-        assert oracle(set(E_group_aware), adapter.W, adapter.b, y, c, l_inf, u_inf,
-                       groups=adapter.concept_groups).is_weak_caxp
+        E_group_unaware = min_universal_caxp(W, b, y)
+        E_group_aware = grow_shrink(W, b, y, c, l_inf, u_inf, groups=groups)
+        assert oracle(set(E_group_aware), W, b, y, c, l_inf, u_inf,
+                      groups=groups).is_weak_caxp
         assert len(E_group_aware) <= len(E_group_unaware)
 
 
@@ -107,17 +98,15 @@ def test_oracle_rejects_logit_valued_group_concepts():
     across its group, not a raw logit -- passing a logit-like value used to
     silently produce vacuous "sufficiency" (the simplex's remaining budget
     went negative and was clamped to zero instead of raising)."""
-    adapter, Z_te = _toy_adapter()
-    C_hat = adapter.concepts(Z_te)
-    y_hat = adapter.predict_batch(C_hat)
-    l, u = np.zeros(C_hat.shape[1]), np.ones(C_hat.shape[1])
+    W, b, groups, C_te, y_hat = _toy_model()
+    l, u = np.zeros(C_te.shape[1]), np.ones(C_te.shape[1])
 
-    c, y = C_hat[0].copy(), int(y_hat[0])
-    group = adapter.concept_groups[0]
+    c, y = C_te[0].copy(), int(y_hat[0])
+    group = groups[0]
     c[group] = np.array([3.2, -1.0, 0.4])  # logit-like, does not sum to 1
 
     try:
-        oracle({int(group[0])}, adapter.W, adapter.b, y, c, l, u, groups=adapter.concept_groups)
+        oracle({int(group[0])}, W, b, y, c, l, u, groups=groups)
         assert False, "expected ValueError for representation-inconsistent grouped concept vector"
     except ValueError:
         pass

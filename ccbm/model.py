@@ -197,38 +197,5 @@ def fit_inference_layer(
     return W, b
 
 
-def concept_f1(C_true: np.ndarray, C_pred_hard: np.ndarray) -> float:
-    """Per-COLUMN binary F1, macro-averaged. Over-weights large one-hot
-    groups; prefer concept_f1_categorical, which averages over concept
-    VARIABLES. C_pred_hard must come from ConceptProbe.hard_labels."""
-    return float(f1_score(C_true, C_pred_hard, average="macro", zero_division=0))
-
-
-def concept_f1_categorical(
-    C_true: np.ndarray,
-    C_pred_hard: np.ndarray,
-    groups: list[np.ndarray],
-    ungrouped_idx: np.ndarray,
-) -> float:
-    """F1 macro-averaged over concept VARIABLES: one multiclass score per
-    one-hot group, one binary score per ungrouped attribute. Each concept
-    counts once regardless of how many columns encode it.
-
-    groups/ungrouped_idx come from the fitted ConceptProbe.
-    """
-    scores = []
-    for g in groups:
-        true_local = np.argmax(C_true[:, g], axis=1)
-        pred_local = np.argmax(C_pred_hard[:, g], axis=1)
-        scores.append(
-            f1_score(true_local, pred_local, average="macro", zero_division=0)
-        )
-    for i in ungrouped_idx:
-        scores.append(
-            f1_score(C_true[:, i], C_pred_hard[:, i], average="binary", zero_division=0)
-        )
-    return float(np.mean(scores)) if scores else 0.0
-
-
 def label_f1(y_true: np.ndarray, y_pred: np.ndarray) -> float:
     return float(f1_score(y_true, y_pred, average="macro", zero_division=0))
