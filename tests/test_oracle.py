@@ -4,7 +4,14 @@ import numpy as np
 import pytest
 
 from ccbm.certify import min_universal_caxp
-from ccbm.oracle import _min_affine_over_bounded_simplex, grow_shrink, oracle
+from ccbm.oracle import (
+    _min_affine_over_bounded_simplex,
+    grow_shrink,
+    oracle,
+    oracle_calls,
+    reset_oracle_calls,
+    shrink,
+)
 
 
 def _brute_force_box_contrib(A_row, l, u, free_indices):
@@ -253,3 +260,43 @@ def test_grow_shrink_binary_grow_matches_the_linear_scan_with_groups():
         got = grow_shrink(W, b, y, c, l, u, groups=groups)
         want = _grow_shrink_linear_reference(W, b, y, c, l, u, groups=groups)
         assert got == want, f"{sorted(got)} != {sorted(want)}"
+
+
+def test_shrink_from_full_set_is_subset_minimal_and_no_larger():
+    """algo_compare.py's "original" grow-shrink: start from every concept and
+    remove what is unnecessary. Must land on a genuine CAXp -- weak, and
+    subset-minimal by brute-force check over every single removal -- and never
+    need more concepts than the full set it started from."""
+    rng = np.random.default_rng(7)
+    m, k = 5, 8
+    W = rng.normal(size=(m, k))
+    b = rng.normal(size=m)
+    l, u = np.zeros(k), np.ones(k)
+
+    for _ in range(20):
+        c = rng.uniform(0, 1, size=k)
+        y = int(np.argmax(W @ c + b))
+        E = shrink(range(k), W, b, y, c, l, u)
+        assert oracle(E, W, b, y, c, l, u).is_weak_caxp
+        assert len(E) <= k
+        for i in E:
+            assert not oracle(E - {i}, W, b, y, c, l, u).is_weak_caxp
+
+
+def test_oracle_call_counter_tracks_calls():
+    """algo_compare.py reports oracle calls as the machine-independent cost
+    measure, so the counter must count every call and reset cleanly."""
+    rng = np.random.default_rng(8)
+    m, k = 3, 4
+    W, b = rng.normal(size=(m, k)), rng.normal(size=m)
+    c = rng.uniform(0, 1, size=k)
+    y = int(np.argmax(W @ c + b))
+    l, u = np.zeros(k), np.ones(k)
+
+    reset_oracle_calls()
+    assert oracle_calls() == 0
+    for E in (set(), {0}, {0, 1}):
+        oracle(E, W, b, y, c, l, u)
+    assert oracle_calls() == 3
+    reset_oracle_calls()
+    assert oracle_calls() == 0

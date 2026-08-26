@@ -27,6 +27,21 @@ class OracleResult:
     violating_class: int | None
 
 
+# Oracle calls since the last reset -- the implementation-independent cost
+# measure algo_compare.py reports alongside wall-clock. Process-local, so
+# each worker in a ProcessPoolExecutor counts only its own work.
+_CALLS = 0
+
+
+def reset_oracle_calls() -> None:
+    global _CALLS
+    _CALLS = 0
+
+
+def oracle_calls() -> int:
+    return _CALLS
+
+
 def _min_affine_over_box(a: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
     """Row-wise min of a @ x over box [lo, hi]. a: (rows, vars) -> (rows,).
 
@@ -91,6 +106,8 @@ def oracle(
     must already sum to 1. Raw logits do not, and are rejected -- fixed and
     counterfactual group values have to live in the same space.
     """
+    global _CALLS
+    _CALLS += 1
     k = c.shape[0]
     A, b0 = rival_diffs(W, b, y)  # (m-1, k), (m-1,)
     groups = groups or []
@@ -147,6 +164,31 @@ def oracle(
     )
 
 
+def shrink(
+    E,
+    W: np.ndarray,
+    b: np.ndarray,
+    y: int,
+    c: np.ndarray,
+    l: np.ndarray,
+    u: np.ndarray,
+    groups: list[np.ndarray] | None = None,
+) -> frozenset[int]:
+    """Drop concepts from `E` one at a time, keeping it a weak CAXp. The
+    result is subset-minimal: no single further removal is possible.
+
+    Called on a grown prefix by grow_shrink, and on the full concept set by
+    algo_compare.py's shrink-only baseline -- one implementation, so the two
+    arms of that comparison differ only in where they start.
+    """
+    E = set(E)
+    for i in sorted(E):
+        candidate = E - {i}
+        if oracle(candidate, W, b, y, c, l, u, groups).is_weak_caxp:
+            E = candidate
+    return frozenset(E)
+
+
 def grow_shrink(
     W: np.ndarray,
     b: np.ndarray,
@@ -195,9 +237,4 @@ def grow_shrink(
                 lo = mid + 1
         E = set(idx_order[:lo])
 
-    for i in sorted(E):
-        candidate = E - {i}
-        if oracle(candidate, W, b, y, c, l, u, groups).is_weak_caxp:
-            E = candidate
-
-    return frozenset(E)
+    return shrink(E, W, b, y, c, l, u, groups)
