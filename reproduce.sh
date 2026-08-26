@@ -417,6 +417,16 @@ run_prob_vs_logit cub
 run_prob_vs_logit derm7pt
 run_prob_vs_logit wbcatt
 
+# --- Phase 5.7: algorithm comparison (heuristics vs. grow-shrink) ------------
+# Not sizes (the CDF plots cover those) but the algorithms themselves: cost
+# (wall-clock + oracle calls) and whether each explanation is subset-minimal,
+# plus original vs. improved grow-shrink. Runs on a prefix of the same
+# instances the CDF plots use, reusing their lambdas and cached fits. LaBo is
+# excluded by default (~10k concepts); see algo_compare.py. Resumable per
+# cell, so a bare re-run only fills in what is missing.
+echo "### Phase 5.7: algorithm comparison -> results/algo_{heuristics,growshrink}.csv ###"
+WORKERS="$WORKERS" $TASKSET uv run python algo_compare.py --workers "$WORKERS" $REFIT
+
 echo "### DONE. Outputs:"
 echo "  Table 1                 -> printed above (Phase 0)"
 echo "  k*-CDF plots (Q1/Q2/Q3) -> plots/kstar_cdf*.pdf"

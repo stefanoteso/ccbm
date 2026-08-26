@@ -1,8 +1,9 @@
 """Inference-time heuristic explanations (paper Sec 4): the k selected
 concept indices for one instance.
 
-Ranking by raw `c` is meaningful because every concept is a [0, 1]
-probability, so there is no mixed-scale caveat.
+topk_activation ranks by raw `c`, which is only meaningful when the concepts
+share a scale -- true for probabilities, and for the VLM regime's cosine
+similarities, but not for raw logits.
 """
 
 from __future__ import annotations
