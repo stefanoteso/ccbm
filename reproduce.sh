@@ -1,58 +1,54 @@
 #!/usr/bin/env bash
 #
-# Reproduce every table in the paper, end to end.
+# Reproduce every result in the paper, end to end.
 #
-#   Table 1 (dataset statistics)  -- computed inline (Phase 0)
+#   Table 1 (dataset statistics)  -- printed by Phase 3
 #   Q1/Q2/Q3 k*-CDF plots         -- plots/kstar_cdf*.pdf
-#   Accuracy tables (appendix)    -- results/{prob_vs_logit,enet_vs_glasso}.{csv,tex}
+#   Accuracy tables               -- results/{prob_vs_logit,enet_vs_glasso}.{csv,tex}
 #   Algorithm comparison          -- results/algo_{heuristics,growshrink}.csv
 #
-# Sparsity lambdas are not hardcoded: calibrate_cdf_lambdas.py (Phase 5.4)
-# picks one operating point per cell and caches it in results/cdf_lambdas.json.
+# Sparsity lambdas are not hardcoded: Phase 6 picks one operating point per
+# cell and caches it in results/cdf_lambdas.json.
 #
-# Heavy compute uses WORKERS cores (taskset + the WORKERS env var;
-# default 10, set e.g. WORKERS=64 on a bigger machine). CLIP feature
-# extraction is skipped when the .npz already exists (it is deterministic and,
-# for CelebA, multi-hour). Every phase below is idempotent by
-# default: work whose output is already on disk is skipped, so re-running
-# this script after adding a new dataset/phase doesn't redo earlier ones.
-# Set REFIT=--refit to force a full refit from scratch instead:
-#   REFIT=--refit ./reproduce.sh
+# Every phase is idempotent: work whose output is already on disk is skipped,
+# so re-running after adding a dataset or a phase doesn't redo earlier ones.
 #
-# Datasets: cub, celeba, derm7pt, wbcatt, cifar100 (see
-# ccbm.data.DATASETS/BACKBONE_DATASETS). Phase -1 below downloads everything
-# it can script; two datasets need a manual step it cannot automate:
-#   * CelebA needs the `kaggle` CLI configured with credentials (its own
-#     source is a Google-Drive share with no stable scriptable URL).
-#   * Derm7pt needs a registration form at derm.cs.sfu.ca (a username/
-#     password are emailed manually) -- there is no anonymous download.
-# Every later phase SKIPS a dataset gracefully if its data isn't present, so
-# a missing CelebA/Derm7pt doesn't block the rest of the pipeline.
+# Two datasets need a manual step this script cannot automate (see Phase 2);
+# every later phase skips a dataset whose data is absent, so a missing
+# CelebA or Derm7pt doesn't block the rest.
 #
-# Usage:  ./reproduce.sh                  # download what's missing, fit/sweep whatever's missing
+# Usage:  ./reproduce.sh                  # fill in whatever is missing
 #         REFIT=--refit ./reproduce.sh    # force a full refit, ignoring caches
 #         WORKERS=64 ./reproduce.sh       # use 64 cores instead of the default 10
-#         SKIP_DOWNLOAD=1 ./reproduce.sh  # skip Phase -1 entirely
+#         SKIP_DOWNLOAD=1 ./reproduce.sh  # skip Phase 2 entirely
 
 set -euo pipefail
 cd "$(dirname "$0")"
 
 WORKERS="${WORKERS:-10}"
 TASKSET="taskset -c 0-$((WORKERS - 1))"
-REFIT="${REFIT-}"   # default: empty (reuse/extend caches); `REFIT=--refit` to force from scratch
+REFIT="${REFIT-}"
 
-# --- Phase -2: test suite (run first; `set -e` above aborts the whole script
-# on any failure, so a broken checkout never proceeds to download/train/sweep) --
-echo "### Phase -2: running test suite ###"
+# ViT-L-14-quickgelu (OpenAI's original weights) is what every reported result
+# uses -- see ccbm.features.DEFAULT_CLIP_MODEL.
+CLIP_MODEL="ViT-L-14-quickgelu"
+CLIP_MODEL_SLUG="vit-l-14-quickgelu"  # must match ccbm.features.feature_path's model.lower()
+DEVICE="cpu"                          # or cuda
+ACCEL="cpu"                           # or gpu; must match DEVICE (see pyproject.toml's extras)
+
+has_features() { [ -f "features/${1}_${CLIP_MODEL_SLUG}_clip.npz" ]; }
+
+# --- Phase 1: test suite -----------------------------------------------------
+# First, so `set -e` stops a broken checkout before it downloads or fits anything.
+echo "### Phase 1: running test suite ###"
 uv run pytest -q
 
-# --- Phase -1: download datasets (idempotent, skipped if already present) ---
+# --- Phase 2: download datasets ----------------------------------------------
 if [ -z "${SKIP_DOWNLOAD:-}" ]; then
-echo "### Phase -1: downloading datasets (skipped where already present) ###"
+echo "### Phase 2: downloading datasets (skipped where already present) ###"
 
-# CUB-200-2011: direct tgz download (the archive's own top level already has
-# both "attributes.txt" and "CUB_200_2011/", matching ccbm.data.load_cub's
-# expected root/attributes.txt + root/CUB_200_2011/... layout as-is).
+# CUB-200-2011: the archive's top level already matches load_cub's expected
+# root/attributes.txt + root/CUB_200_2011/... layout.
 if [ -f datasets/CUB_200_2011/attributes.txt ]; then
     echo "  datasets/CUB_200_2011 already present, skipping"
 else
@@ -66,9 +62,8 @@ else
     fi
 fi
 
-# CelebA: Kaggle-mirrored (matches ccbm.data.load_celeba's expected CSV
-# layout) -- needs the kaggle CLI + credentials (~/.kaggle/kaggle.json), no
-# fully anonymous/scriptable source exists.
+# CelebA: Kaggle-mirrored -- its own source is a Google Drive share with no
+# stable scriptable URL, so this needs the kaggle CLI + ~/.kaggle/kaggle.json.
 if [ -f datasets/CelebA/list_attr_celeba.csv ]; then
     echo "  datasets/CelebA already present, skipping"
 elif command -v kaggle >/dev/null 2>&1; then
@@ -89,10 +84,9 @@ else
     echo "  skipping for now."
 fi
 
-# WBCAtt: attribute CSVs are directly wget-able (MIT licensed, from
-# github.com/apple2373/wbcatt); images are a separate ~280MB Mendeley zip
-# whose top-level folder is already "PBC_dataset_normal_DIB/", matching the
-# CSVs' `path` column as-is when unzipped straight into datasets/WBCAtt/.
+# WBCAtt: attribute CSVs from github.com/apple2373/wbcatt; images are a
+# separate Mendeley zip whose top-level folder already matches the CSVs' `path`
+# column when unzipped into datasets/WBCAtt/.
 if [ -f datasets/WBCAtt/pbc_attr_v1_train.csv ]; then
     echo "  datasets/WBCAtt attribute CSVs already present, skipping"
 else
@@ -131,8 +125,7 @@ else
     echo "  skipping for now -- later phases will skip Derm7pt too."
 fi
 
-# CIFAR-100: official Krizhevsky tarball, no auth needed. Q3-only (no concept
-# annotations) -- see ccbm.data.load_cifar100.
+# CIFAR-100: Q3-only (no concept annotations) -- see ccbm.data.load_cifar100.
 if [ -d datasets/CIFAR100/cifar-100-python ]; then
     echo "  datasets/CIFAR100 already present, skipping"
 else
@@ -146,8 +139,7 @@ else
     fi
 fi
 
-# Concept vocabularies for the Q3 (large-vocabulary, weak-supervision) setup:
-# recovered as-is from the LF-CBM and VLG-CBM releases (see score_concepts.py).
+# Q3 concept vocabularies, recovered as-is from the LF-CBM/VLG-CBM releases.
 mkdir -p datasets/concept_vocabularies
 download_vocab() {
     local name="$1" url="$2"
@@ -170,14 +162,10 @@ download_vocab lfcbm_cifar100_filtered.txt \
 # CLIP-cosine-similarity activation, not VLG-CBM's Grounding-DINO one -- the
 # two cells would be indistinguishable, so it's skipped rather than faked.
 
-# LaBo (Yang et al. 2023): a Q3 vocabulary using a fundamentally different
-# sparsification mechanism than LF-CBM/VLG-CBM -- submodular selection of 50
-# concepts per class from an LLM-generated candidate pool (yang2023language
-# in Related Work), not a weight-space penalty. Released per-dataset as
-# "selected_concepts/<Name>.json": a {class_name: [50 phrases]} dict, not the
-# flat one-phrase-per-line format score_concepts.py expects -- flatten it
-# once here (order-preserving dedup) so every downstream step treats it
-# exactly like the other vocabs, no code changes needed there.
+# LaBo ships "selected_concepts/<Name>.json", a {class_name: [50 phrases]}
+# dict, not the flat one-phrase-per-line format score_concepts.py expects.
+# Flatten it once here (order-preserving dedup) so every downstream step
+# treats it exactly like the other vocabularies.
 download_labo_vocab() {
     local dataset="$1" release_name="$2"
     local out="datasets/concept_vocabularies/labo_${dataset}_filtered.txt"
@@ -215,65 +203,51 @@ download_labo_vocab cifar100 CIFAR100
 echo
 fi  # SKIP_DOWNLOAD
 
-# --- Phase 0: Table 1 (dataset statistics) -----------------------------------
-echo "### Phase 0: Table 1 -- dataset statistics ###"
+# --- Phase 3: Table 1 (dataset statistics) -----------------------------------
+echo "### Phase 3: Table 1 -- dataset statistics ###"
 uv run python - <<'PY'
 from ccbm.data import DATASETS
-import numpy as np
-
-def row(name, n_classes, n_concepts, n_categ, n_tr, n_val, n_te):
-    print(f"{name:15s} classes={n_classes:4d}  concepts={n_concepts:4d}  categorical={n_categ:3d}  "
-          f"train={n_tr:7d}  val={n_val:6d}  test={n_te:6d}")
 
 for name, key in [("CUB", "cub"), ("CelebA", "celeba"),
-                   ("Derm7pt", "derm7pt"), ("WBCAtt", "wbcatt")]:
+                  ("Derm7pt", "derm7pt"), ("WBCAtt", "wbcatt")]:
     loader, root = DATASETS[key]
     try:
         d = loader(root)
     except (FileNotFoundError, NotADirectoryError) as e:
         print(f"{name:15s} (skipped: {e})")
         continue
-    row(name, len(d.class_names), d.concept_labels.shape[1], len(d.attribute_groups),
-        int((d.split == 0).sum()), int((d.split == 1).sum()), int((d.split == 2).sum()))
+    print(f"{name:15s} classes={len(d.class_names):4d}  concepts={d.concept_labels.shape[1]:4d}  "
+          f"categorical={len(d.attribute_groups):3d}  train={int((d.split == 0).sum()):7d}  "
+          f"val={int((d.split == 1).sum()):6d}  test={int((d.split == 2).sum()):6d}")
 PY
 
-# --- Phase 1: CLIP features (needed for the real-backbone regime only) -------
-echo "### Phase 1: CLIP feature extraction (skipped if already cached, or if the dataset's images aren't present) ###"
-# ViT-L-14-quickgelu (OpenAI's original weights) is what every reported
-# result/table uses -- see ccbm.features.DEFAULT_CLIP_MODEL.
-CLIP_MODEL="ViT-L-14-quickgelu"
-CLIP_MODEL_SLUG="vit-l-14-quickgelu"  # must match ccbm.features.feature_path's model.lower()
-DEVICE="cpu"                      # or cuda
-ACCEL="cpu"                       # or gpu; must match DEVICE (see pyproject.toml's cpu/gpu extras)
-
+# --- Phase 4: CLIP features (for the real-backbone and Q3 regimes) -----------
+# Deterministic and, for CelebA, multi-hour: skipped once the .npz exists.
+echo "### Phase 4: CLIP feature extraction ###"
 extract_features() {
-    local dataset="$1" data_dir="$2" marker="$3" model="$4" model_slug="$5"
-    if [ -f "features/${dataset}_${model_slug}_clip.npz" ]; then
-        return
-    fi
+    local dataset="$1" data_dir="$2" marker="$3"
+    has_features "$dataset" && return
     # -e (not -f): some markers are directories (e.g. WBCAtt's image folder).
     if [ ! -e "datasets/$data_dir/$marker" ]; then
-        echo "  (skipping $dataset/$model CLIP extraction -- datasets/$data_dir/$marker not present)"
+        echo "  (skipping $dataset -- datasets/$data_dir/$marker not present)"
         return
     fi
     $TASKSET uv run --extra features --extra "$ACCEL" python embed.py \
-        --dataset "$dataset" --model "$model" --device "$DEVICE"
+        --dataset "$dataset" --model "$CLIP_MODEL" --device "$DEVICE"
 }
-extract_features cub CUB_200_2011 attributes.txt "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
-extract_features celeba CelebA list_attr_celeba.csv "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
-extract_features derm7pt Derm7pt meta/meta.csv "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
-extract_features wbcatt WBCAtt PBC_dataset_normal_DIB "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
-extract_features cifar100 CIFAR100 cifar-100-python "$CLIP_MODEL" "$CLIP_MODEL_SLUG"
+extract_features cub CUB_200_2011 attributes.txt
+extract_features celeba CelebA list_attr_celeba.csv
+extract_features derm7pt Derm7pt meta/meta.csv
+extract_features wbcatt WBCAtt PBC_dataset_normal_DIB
+extract_features cifar100 CIFAR100 cifar-100-python
 
-# --- Phase 1.5: zero-shot concept scores (Q3: large vocabulary, weak supervision) --
-# See score_concepts.py and MESSAGE.md's Q3. clip-cutoff=0.25 matches LF-CBM's own
-# released default for dropping low-similarity concepts -- applied to LF-CBM/VLG-CBM,
-# whose released vocabularies are raw, unfiltered GPT candidate pools that need it.
-# NOT applied to LaBo: their paper has no analogous post-hoc similarity-threshold step
-# -- selected_concepts/CUB.json is already fully filtered by their own submodular
-# selection (50 concepts/class), so an extra clip-cutoff on top doesn't match their
-# methodology (and was mistakenly applied in an earlier, abandoned local run).
-echo "### Phase 1.5: zero-shot concept scores (skipped if features/vocab aren't present) ###"
+# --- Phase 5: zero-shot concept scores (Q3) ----------------------------------
+# clip-cutoff=0.25 is LF-CBM's own released default for dropping low-similarity
+# concepts, applied to LF-CBM/VLG-CBM, whose released vocabularies are raw
+# unfiltered GPT candidate pools. NOT applied to LaBo: their submodular
+# selection already filters to 50 concepts/class and their paper has no
+# analogous post-hoc threshold, so adding one would not match their method.
+echo "### Phase 5: zero-shot concept scores ###"
 score_concepts() {
     local vocab="$1" clip_cutoff="${2:-}" dataset="${3:-cub}"
     local vocab_path="datasets/concept_vocabularies/$vocab"
@@ -283,11 +257,11 @@ score_concepts() {
         return
     fi
     if [ ! -f "$vocab_path" ]; then
-        echo "  (skipping $vocab scoring -- $vocab_path not present)"
+        echo "  (skipping $vocab -- $vocab_path not present)"
         return
     fi
-    if [ ! -f "features/${dataset}_${CLIP_MODEL_SLUG}_clip.npz" ]; then
-        echo "  (skipping $vocab scoring -- $dataset CLIP features not present)"
+    if ! has_features "$dataset"; then
+        echo "  (skipping $vocab -- $dataset CLIP features not present)"
         return
     fi
     local cutoff_args=()
@@ -302,43 +276,44 @@ score_concepts labo_cub_filtered.txt
 score_concepts lfcbm_cifar100_filtered.txt 0.25 cifar100
 score_concepts labo_cifar100_filtered.txt "" cifar100
 
-# --- Phase 5.4: CDF-plot lambda calibration ----------------------------------
+# --- Phase 6: CDF lambda calibration -----------------------------------------
 # One operating point per (regime, dataset, repr, penalty) cell: the sparsest
-# lambda keeping macro label F1 within 10% of that cell's dense fit. ~60 cells
-# across Q1-Q3, so they live in results/cdf_lambdas.json rather than being
-# hardcoded -- see calibrate_cdf_lambdas.py.
-#
-# The cache is extended, never clobbered, and checkpointed after each regime,
-# so an interrupted run keeps what it finished. Fits are deterministic, so the
-# file regenerates identically on any machine -- which matters because
-# results/ is gitignored and does not travel with the repo. Delete the file to
-# force a full recalibration.
-echo "### Phase 5.4: CDF lambda calibration -> results/cdf_lambdas.json ###"
+# lambda keeping macro label F1 within 10% of that cell's dense fit. The cache
+# is extended, never clobbered, and checkpointed after each regime, so an
+# interrupted run keeps what it finished. results/ is gitignored, so this file
+# does not travel with the repo -- but the fits are deterministic, so it
+# regenerates identically. Delete it to force a full recalibration.
+echo "### Phase 6: CDF lambda calibration -> results/cdf_lambdas.json ###"
 if [ -z "$REFIT" ] && [ -f "results/cdf_lambdas.json" ]; then
     echo "  results/cdf_lambdas.json already present, skipping (delete it or set REFIT to redo)"
 else
     WORKERS="$WORKERS" $TASKSET uv run python calibrate_cdf_lambdas.py linear backbone vlm
 fi
 
-# --- Phase 5.5 (Q2): real-backbone k*-CDF plots ------------------------------
-# Per-instance k*/grow-shrink CDFs over four concept representations --
-# probabilities ([0,1] + simplex, bounded), logits ((-inf,+inf)), ReLU
-# activations ([0,+inf), the one-sided clip used by CBM-AUC and Selective
-# CBM's gate), and Selective CBM itself (learned gate, certified in pi-space)
-# -- crossed with dense/lasso/elastic-net/group-lasso. See kstar_cdf.py.
-#
-# NOTE: no outer "output already present" guard in any of the three CDF
-# phases, unlike the other phases here. Each script resumes per CELL on its
-# own (skip-if-PDF-exists, --refit to override), and an outer guard keyed on
-# any single cell would wrongly skip a whole dataset whenever a NEW cell is
-# added -- exactly what happened when the "relu" repr was introduced alongside
-# the already-present prob/logit ones.
-echo "### Phase 5.5 (Q2): real-backbone k*-CDF plots -> plots/kstar_cdf_*.pdf ###"
-# The concept probes themselves are fit (and cached under
-# models/<dataset>_backbone/) by kstar_cdf.py on first use.
+# The three CDF phases below have no outer "already present" guard: each script
+# resumes per CELL (skip-if-PDF-exists, --refit to override), and an outer
+# guard keyed on one cell would wrongly skip a whole dataset when a new cell is
+# added.
+
+# --- Phase 7 (Q1): ground-truth-concept k*-CDF plots -------------------------
+# No backbone and no representation axis: the inference layer is fit directly
+# on ground-truth binary concepts, so C* is the declared [0,1] box plus a
+# simplex per one-hot attribute group. This is the CONTROL for Q2 -- it
+# establishes that compact AXps exist at all once the representation is
+# bounded and declared, before Q2 shows what happens when that is taken away.
+echo "### Phase 7 (Q1): ground-truth k*-CDF plots -> plots/kstar_cdf_linear_*.pdf ###"
+WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf_linear.py $REFIT
+
+# --- Phase 8 (Q2): real-backbone k*-CDF plots --------------------------------
+# Four concept representations -- probabilities ([0,1] + simplex), logits
+# ((-inf,+inf)), ReLU activations ([0,+inf), the one-sided clip used by CBM-AUC
+# and Selective CBM's gate), and Selective CBM itself (learned gate, certified
+# in pi-space) -- crossed with dense/lasso/elastic-net/group-lasso. The concept
+# probes are fit and cached under models/<dataset>_backbone/ on first use.
+echo "### Phase 8 (Q2): real-backbone k*-CDF plots -> plots/kstar_cdf_*.pdf ###"
 run_kstar_cdf() {
     local dataset="$1"
-    if [ ! -f "features/${dataset}_${CLIP_MODEL_SLUG}_clip.npz" ]; then
+    if ! has_features "$dataset"; then
         echo "  (skipping $dataset -- CLIP features not present)"
         return
     fi
@@ -349,43 +324,24 @@ run_kstar_cdf cub
 run_kstar_cdf derm7pt
 run_kstar_cdf wbcatt
 
-# --- Phase 5.45 (Q1): pure-linear k*-CDF plots (control for Q2) -------------
-# No backbone and no representation axis: the inference layer is fit directly
-# on the backbone-free ground-truth binary concepts of
-# CUB/CelebA/Derm7pt/WBCAtt, so C* is the declared
-# [0,1] box plus a simplex per real one-hot attribute group. This is the
-# CONTROL for Phase 5.5's Q2: it establishes that compact AXps exist at all
-# once the representation is bounded and declared, before Q2 shows what
-# happens when that's taken away. Each script skips a dataset whose raw data
-# isn't present.
-echo "### Phase 5.45 (Q1): pure-linear k*-CDF plots -> plots/kstar_cdf_linear_*.pdf ###"
-WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf_linear.py $REFIT
-
-# --- Phase 5.65 (Q3): VLM-CBM k*-CDF plots on CUB and CIFAR-100 --------------
-# Released vocabularies (LF-CBM, VLG-CBM, LaBo on CUB; LF-CBM, LaBo on
-# CIFAR-100 -- see kstar_cdf_vlm.py's VOCABS comment for why no vlgcbm there)
-# x four penalties, with activations left on the hypersphere as the original
-# methods use them and C* = [-1,1] for both k* and grow-shrink. Ordered
+# --- Phase 9 (Q3): VLM-CBM k*-CDF plots --------------------------------------
+# Released vocabularies x four penalties, with activations left on the
+# hypersphere as the original methods use them and C* = [-1,1]. Ordered
 # cheapest-vocabulary-first: cost grows superlinearly in vocabulary size, so
-# LaBo (thousands of concepts) is far more expensive than LF-CBM/VLG-CBM --
-# see ccbm.cdf.N_SAMPLE_OVERRIDES before running it on a new dataset.
-echo "### Phase 5.65 (Q3): VLM-CBM k*-CDF plots -> plots/kstar_cdf_vlm_*.pdf ###"
+# LaBo (thousands of concepts) is far more expensive than the others -- see
+# ccbm.cdf.N_SAMPLE_OVERRIDES before running it on a new dataset.
+echo "### Phase 9 (Q3): VLM-CBM k*-CDF plots -> plots/kstar_cdf_vlm_*.pdf ###"
 WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf_vlm.py \
     lfcbm_cub_filtered vlgcbm_cub_filtered lfcbm_cifar100_filtered \
     labo_cub_filtered labo_cifar100_filtered $REFIT
 
-# --- Phase 5.6: prob-vs-logit concept/label accuracy + train NLL (appendix) --
-# Does modeling concepts as bounded probabilities (grouped-softmax, or
-# independent-sigmoid where a dataset has no real groups) cost accuracy or
-# data fit relative to unbounded logits, under sequential training? See
-# prob_vs_logit.py's module docstring. Reuses kstar_cdf.py's calibrated
-# lambdas directly (imported, not duplicated); skipped per-dataset if that
-# dataset's real-backbone probe isn't present. The script's own CSV already
-# tracks which datasets are done, so a bare re-run is a no-op without REFIT.
-echo "### Phase 5.6: prob-vs-logit accuracy/NLL -> results/prob_vs_logit.csv ###"
+# --- Phase 10: prob-vs-logit accuracy ----------------------------------------
+# Does modeling concepts as bounded probabilities cost concept or label F1
+# relative to unbounded logits? Dense layers only -- see prob_vs_logit.py.
+echo "### Phase 10: prob-vs-logit accuracy -> results/prob_vs_logit.csv ###"
 run_prob_vs_logit() {
     local dataset="$1"
-    if [ ! -f "features/${dataset}_${CLIP_MODEL_SLUG}_clip.npz" ]; then
+    if ! has_features "$dataset"; then
         echo "  (skipping $dataset -- CLIP features not present)"
         return
     fi
@@ -396,25 +352,23 @@ run_prob_vs_logit cub
 run_prob_vs_logit derm7pt
 run_prob_vs_logit wbcatt
 
-# --- Phase 5.7: enet-vs-glasso accuracy (backs Figure 2's numbers) ---------
-# Same (model, lambda) pairs kstar_cdf.py's Figure 2 certifies over, so the
-# table cannot drift from the plots. Reuses the cached fits; CelebA is skipped
-# (no attribute groups, so glasso collapses to lasso there).
-echo "### Phase 5.7: enet-vs-glasso accuracy -> results/enet_vs_glasso.csv ###"
+# --- Phase 11: enet-vs-glasso accuracy ---------------------------------------
+# The same (model, lambda) pairs Q2's dense/enet/glasso plots certify over, so
+# the table cannot drift from them. CelebA is skipped: no attribute groups.
+echo "### Phase 11: enet-vs-glasso accuracy -> results/enet_vs_glasso.csv ###"
 WORKERS="$WORKERS" $TASKSET uv run python enet_vs_glasso.py $REFIT
 
-# --- Phase 5.8: algorithm comparison (heuristics vs. grow-shrink) ------------
-# Not sizes (the CDF plots cover those) but the algorithms themselves: cost
-# (wall-clock + oracle calls) and whether each explanation is subset-minimal,
-# plus original vs. improved grow-shrink. Runs on a prefix of the same
-# instances the CDF plots use, reusing their lambdas and cached fits. LaBo is
-# excluded by default (~10k concepts); see algo_compare.py. Resumable per
-# cell, so a bare re-run only fills in what is missing.
-echo "### Phase 5.8: algorithm comparison -> results/algo_{heuristics,growshrink}.csv ###"
+# --- Phase 12: algorithm comparison ------------------------------------------
+# Not explanation sizes (the CDF plots cover those) but the algorithms
+# themselves: cost, and whether each explanation is subset-minimal, plus
+# original vs. improved grow-shrink. Runs on a prefix of the same instances the
+# CDF plots use, reusing their lambdas and cached fits. LaBo is excluded by
+# default (~10k concepts); see algo_compare.py. Resumable per cell.
+echo "### Phase 12: algorithm comparison -> results/algo_{heuristics,growshrink}.csv ###"
 WORKERS="$WORKERS" $TASKSET uv run python algo_compare.py --workers "$WORKERS" $REFIT
 
 echo "### DONE. Outputs:"
-echo "  Table 1                 -> printed above (Phase 0)"
+echo "  Table 1                 -> printed above (Phase 3)"
 echo "  k*-CDF plots (Q1/Q2/Q3) -> plots/kstar_cdf*.pdf"
 echo "  Accuracy tables         -> results/{prob_vs_logit,enet_vs_glasso}.{csv,tex}"
 echo "  Algorithm comparison    -> results/algo_{heuristics,growshrink}.csv"
