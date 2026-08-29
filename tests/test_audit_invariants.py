@@ -10,8 +10,8 @@ behaviour of any single function.
 import numpy as np
 import pytest
 
-from calibrate_cdf_lambdas import footprint
-from ccbm.cdf import ALPHA, DENSE_LAM, PENALTIES, lam_key
+
+from ccbm.cdf import ALPHA, DENSE_LAM, PENALTIES, footprint, lam_key
 from ccbm.data import DATASETS, ensure_val_split
 from ccbm.group_lasso import (
     _elastic_net_soft_threshold,

@@ -50,6 +50,7 @@ from ccbm.cdf import (
     MAX_ITER,
     MULTINOMIAL_FITTERS,
     PENALTIES,
+    footprint,
     lam_key,
     load_lambda_cache,
     save_lambda_cache,
@@ -70,12 +71,6 @@ _SEED_LAM = 1e-5  # far below any collapse point observed across datasets
 # is a full joint fit of (W, b, o), far more expensive than one FISTA solve.
 _SELECTIVE_LAM_W = (1e-4, 8e-4, 4e-3, 2e-2)
 _SELECTIVE_LAM_PI = (1e-5, 1e-4, 1e-3)
-
-
-def footprint(W: np.ndarray) -> int:
-    """Concept columns with any nonzero weight across ALL classes -- what
-    Prop 2's exact-zero condition speaks to, and the objective below."""
-    return int(np.sum(np.any(W != 0, axis=0)))
 
 
 def _dense_log_grid(lo: float, hi: float, n: int, mid_bias: float = 1.6) -> list[float]:

@@ -89,10 +89,10 @@ def run_dataset(key: str, refit: bool = False) -> None:
         # the right C* for ground-truth binary concepts with one-hot categories.
         run_cell(
             regime=REGIME, key=key, repr_name=REPR, penalty=penalty,
-            C_tr=C_tr, y_tr=y_tr, C_te=C_te,
+            C_tr=C_tr, y_tr=y_tr, C_te=C_te, y_te=y_te,
             groups=groups, box=None, idx=idx, cache=cache,
             out_path=OUT_DIR / f"kstar_cdf_linear_{key}_{penalty}.pdf",
-            title=f"{ds.display}, ground-truth concepts ({penalty})",
+            head=f"{ds.display} · GT concepts ({penalty})",
             refit=refit, tag=f"{key}/{penalty}", n_note=n_note,
         )
 

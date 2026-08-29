@@ -43,14 +43,17 @@ import numpy as np
 
 from ccbm.cdf import (
     OUT_DIR,
+    footprint,
+    kstar_path,
     lam_key,
+    legend_head,
     load_lambda_cache,
     per_instance_kstar,
     plot_cdf,
     run_cell,
     sample_idx,
 )
-from ccbm.cdf import subtitle as cdf_subtitle
+from ccbm.cdf import save_kstar
 from ccbm.data import DATASETS
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
@@ -83,11 +86,12 @@ _DATASETS = {
                             has_real_groups=True),
 }
 
+# Short: these go in the legend title, not an axes title.
 _REPR_TITLES = {
-    "prob": "concepts as probabilities",
-    "logit": "concepts as logits",
-    "relu": "concepts as ReLU activations",
-    "selective": "Selective CBM (ReLU gate)",
+    "prob": "probabilities",
+    "logit": "logits",
+    "relu": "ReLU",
+    "selective": "Selective CBM",
 }
 
 
@@ -174,10 +178,10 @@ def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
         for penalty in ds.penalties:
             run_cell(
                 regime=REGIME, key=ds.key, repr_name=repr_name, penalty=penalty,
-                C_tr=C_tr, y_tr=y_tr, C_te=C_te,
+                C_tr=C_tr, y_tr=y_tr, C_te=C_te, y_te=y_te,
                 groups=cert_groups, box=box, idx=idx, cache=cache,
                 out_path=OUT_DIR / f"kstar_cdf_{ds.key}_{repr_name}_{penalty}.pdf",
-                title=f"{ds.display}, {_REPR_TITLES[repr_name]} ({penalty})",
+                head=f"{ds.display} · {_REPR_TITLES[repr_name]} ({penalty})",
                 refit=refit, tag=f"{ds.key}/{repr_name}/{penalty}",
             )
 
@@ -214,14 +218,15 @@ def _run_selective(ds, raw_probe, Z_tr, y_tr, Z_te, y_te, idx, cache, refit) -> 
     # The c-space adversary is unbounded; pushing that through the gate gives
     # [0, +inf) per concept -- exact, since pi maps a box onto a box.
     box = gate_box((np.full(k, -np.inf), np.full(k, np.inf)), res.o)
-    print(f"[{ds.key}/selective/enet] macro-F1={f1:.4f} "
+    print(f"[{ds.key}/selective/enet] footprint={footprint(res.W)}/{k} macro-F1={f1:.4f} "
           f"active_frac={float((C_te > res.o).mean()):.3f}; computing k* on "
           f"{len(idx)} instances...", flush=True)
     kstars = per_instance_kstar(res.W, res.b, P_te[idx], y_hat[idx], [], box)
-    plot_cdf(kstars, k_total=k,
-             title=f"{ds.display}, {_REPR_TITLES['selective']} (enet)",
-             out_path=out_path,
-             subtitle=cdf_subtitle(f"n={len(idx)}", lam_w))
+    save_kstar(kstar_path(REGIME, ds.key, "selective", "enet"), idx, kstars)
+    plot_cdf(kstars, k_total=k, out_path=out_path,
+             legend_title=legend_head(
+                 f"{ds.display} · {_REPR_TITLES['selective']} (enet)",
+                 footprint(res.W), k, f1, f"n={len(idx)}", lam_w))
 
 
 def main() -> None:
