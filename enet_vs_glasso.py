@@ -2,6 +2,10 @@
 unpenalized dense baseline)? Results support for kstar_cdf.py's
 dense-vs-enet-vs-glasso comparison (Figure 2).
 
+Covers the regular CBMs (probabilistic activations) and the VLM-CBMs (cosine
+similarities), which are the two halves of the paper's table. VLM vocabularies
+have no ground-truth concept labels, so their concept F1 is reported as "--".
+
 All three penalties use the SAME "prob" concept probe (only the inference
 layer differs). Dense is fit at the fixed DENSE_LAM (no calibration); enet
 and glasso each at their own CDF-calibrated lambda from
@@ -41,12 +45,22 @@ from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
 from ccbm.tables import build_rows, concept_micro_f1, micro_f1, write_csv, write_tex
 from kstar_cdf import REGIME, _DATASETS, cert_geometry, load_probes, repr_matrices
+from kstar_cdf_vlm import REGIME as VLM_REGIME
+from kstar_cdf_vlm import REPR as VLM_REPR
+from kstar_cdf_vlm import VOCABS, load_scores, scores_path
 
 _CSV_PATH = Path("results/enet_vs_glasso.csv")
 _TEX_PATH = Path("results/enet_vs_glasso.tex")
 _CSV_FIELDS = ["dataset", "penalty", "concept_f1", "label_f1"]
 _PENALTIES = ("dense", "enet", "glasso")
-_SKIP = {"celeba": "no attribute groups, so glasso collapses to lasso"}
+_SKIP = {"celeba": "no attribute groups for glasso to exploit"}
+
+# The VLM half of the table: the three CUB vocabularies, in the paper's order.
+# CIFAR-100 vocabularies are excluded -- the table is CUB-only.
+_VLM_KEYS = ("lfcbm_cub_filtered", "vlgcbm_cub_filtered", "labo_cub_filtered")
+_DISPLAY = {k: ds.display for k, ds in _DATASETS.items()}
+_DISPLAY.update({k: VOCABS[k][0] for k in _VLM_KEYS})
+_ALL_KEYS = list(_DATASETS) + list(_VLM_KEYS)
 
 
 def run_dataset(key: str, cache: dict) -> list[dict]:
@@ -86,6 +100,38 @@ def run_dataset(key: str, cache: dict) -> list[dict]:
     return rows
 
 
+def run_vocab(vocab: str, cache: dict) -> list[dict]:
+    """The VLM half: same three penalties at the same calibrated lambdas the
+    VLM CDF panels certify over, so this table cannot drift from them."""
+    if not scores_path(vocab, VOCABS[vocab][1]).exists():
+        print(f"[{vocab}] no concept scores on disk -- run score_concepts.py; skipping",
+              flush=True)
+        return []
+    C_tr, y_tr, _C_va, _y_va, C_te, y_te = load_scores(vocab, VOCABS[vocab][1])
+
+    rows = []
+    for penalty in _PENALTIES:
+        if penalty == "dense":
+            lam = DENSE_LAM
+        else:
+            entry = cache.get(lam_key(VLM_REGIME, vocab, VLM_REPR, penalty))
+            if entry is None:
+                print(f"[{vocab}/{penalty}] no calibrated lambda in "
+                      f"results/cdf_lambdas.json -- run calibrate_cdf_lambdas.py vlm; "
+                      f"skipping", flush=True)
+                continue
+            lam = entry["lam"]
+        W, b = load_or_fit(penalty, C_tr, y_tr, lam,
+                           fit_cache_path(VLM_REGIME, vocab, VLM_REPR, penalty))
+        lf1 = micro_f1(y_te, np.argmax(C_te @ W.T + b, axis=1))
+        # No ground-truth concept labels for an LLM-generated vocabulary, so
+        # concept F1 is undefined here rather than merely unmeasured.
+        rows.append({"dataset": vocab, "penalty": penalty,
+                     "concept_f1": float("nan"), "label_f1": lf1})
+        print(f"[{vocab}/{penalty}] lam={lam:.6g} label_f1={lf1:.4f}", flush=True)
+    return rows
+
+
 def _tex_lines(rows: list[dict]) -> list[str]:
     by_dataset: dict[str, dict[str, dict]] = {}
     for r in rows:
@@ -101,24 +147,38 @@ def _tex_lines(rows: list[dict]) -> list[str]:
         r"    {\sc Dataset} & {\sc Concept $F_1$} & {\sc dense} & {\sc enet} & {\sc glasso} \\",
         r"    \midrule",
     ]
-    for key, ds in _DATASETS.items():
-        d = by_dataset.get(key)
-        if key in _SKIP or not d or not all(p in d for p in _PENALTIES):
-            continue
-        lines.append(
-            f"    {ds.display} & {d['dense']['concept_f1']:.3f} & {d['dense']['label_f1']:.3f} "
-            f"& {d['enet']['label_f1']:.3f} & {d['glasso']['label_f1']:.3f} \\\\"
-        )
+    def emit(keys):
+        out = []
+        for key in keys:
+            d = by_dataset.get(key)
+            if key in _SKIP or not d or not all(p in d for p in _PENALTIES):
+                continue
+            cf1 = d["dense"]["concept_f1"]
+            cf1_txt = "--" if cf1 != cf1 else f"${cf1:.3f}$"   # NaN for VLM cells
+            out.append(
+                f"    {_DISPLAY[key]} & {cf1_txt} & ${d['dense']['label_f1']:.3f}$ "
+                f"& ${d['enet']['label_f1']:.3f}$ & ${d['glasso']['label_f1']:.3f}$ \\\\"
+            )
+        return out
+
+    lines += emit(_DATASETS)
+    vlm = emit(_VLM_KEYS)
+    if vlm:
+        lines += [r"    \midrule"] + vlm
     return lines + [r"    \bottomrule", r"\end{tabular}"]
 
 
 def main() -> None:
     args = sys.argv[1:]
     refit = "--refit" in args
-    requested = [a for a in args if a != "--refit"] or [k for k in _DATASETS if k not in _SKIP]
+    requested = ([a for a in args if a != "--refit"]
+                 or [k for k in _ALL_KEYS if k not in _SKIP])
     cache = load_lambda_cache()
-    rows = build_rows(_CSV_PATH, _DATASETS, requested, refit,
-                      lambda key: run_dataset(key, cache), skip=_SKIP)
+
+    def run(key):
+        return run_vocab(key, cache) if key in _VLM_KEYS else run_dataset(key, cache)
+
+    rows = build_rows(_CSV_PATH, _ALL_KEYS, requested, refit, run, skip=_SKIP)
     write_csv(_CSV_PATH, _CSV_FIELDS, rows)
     write_tex(_TEX_PATH, _tex_lines(rows))
 

@@ -2,10 +2,16 @@
 #
 # Reproduce every result in the paper, end to end.
 #
-#   Table 1 (dataset statistics)  -- printed by Phase 3
-#   Q1/Q2/Q3 k*-CDF plots         -- plots/kstar_cdf*.pdf
+#   Dataset statistics            -- printed by Phase 3
+#   FCC plots (Q1/Q2/Q3)          -- plots/kstar_cdf*.pdf, copied to paper/figures/
 #   Accuracy tables               -- results/{prob_vs_logit,enet_vs_glasso}.{csv,tex}
+#   Explanation-size table        -- results/explanation_sizes.{csv,tex}
+#   Appendix algorithm tables     -- results/algo_tables.tex
 #   Algorithm comparison          -- results/algo_{heuristics,growshrink}.csv
+#
+# A cell with no calibrated lambda (no candidate keeps label F1 within 10% of
+# the dense fit) is left out rather than fudged: Phase 6 skips it, and every
+# later phase skips it too, so its panel is simply absent.
 #
 # Sparsity lambdas are not hardcoded: Phase 6 picks one operating point per
 # cell and caches it in results/cdf_lambdas.json.
@@ -354,7 +360,8 @@ run_prob_vs_logit wbcatt
 
 # --- Phase 11: enet-vs-glasso accuracy ---------------------------------------
 # The same (model, lambda) pairs Q2's dense/enet/glasso plots certify over, so
-# the table cannot drift from them. CelebA is skipped: no attribute groups.
+# the table cannot drift from them. Covers the regular CBMs and the three CUB
+# VLM vocabularies. CelebA is skipped: no attribute groups.
 echo "### Phase 11: enet-vs-glasso accuracy -> results/enet_vs_glasso.csv ###"
 $TASKSET uv run python enet_vs_glasso.py $REFIT
 
@@ -367,8 +374,33 @@ $TASKSET uv run python enet_vs_glasso.py $REFIT
 echo "### Phase 12: algorithm comparison -> results/algo_{heuristics,growshrink}.csv ###"
 WORKERS="$WORKERS" $TASKSET uv run python algo_compare.py --workers "$WORKERS" $REFIT
 
+# --- Phase 13: explanation-size table ----------------------------------------
+# Pure aggregation over the per-instance k* dumps Phases 7-9 wrote, so it
+# recomputes nothing and agrees with the plots by construction. Runs last
+# because it needs every cell's dump on disk.
+echo "### Phase 13: explanation-size table -> results/explanation_sizes.{csv,tex} ###"
+uv run python explanation_sizes.py
+
+# --- Phase 14: appendix algorithm tables -------------------------------------
+# Also pure aggregation, over Phase 12's two CSVs.
+echo "### Phase 14: algorithm tables -> results/algo_tables.tex ###"
+uv run python algo_tables.py
+
+# --- Phase 15: stage the figures for the paper -------------------------------
+# The paper includes figures/<name>.pdf; plots/ is where they are generated.
+echo "### Phase 15: staging plots into paper/figures/ ###"
+if [ -d paper ]; then
+    mkdir -p paper/figures
+    cp -f plots/*.pdf paper/figures/
+    echo "  copied $(ls plots/*.pdf | wc -l) panels into paper/figures/"
+else
+    echo "  (no paper/ directory here, skipping)"
+fi
+
 echo "### DONE. Outputs:"
-echo "  Table 1                 -> printed above (Phase 3)"
-echo "  k*-CDF plots (Q1/Q2/Q3) -> plots/kstar_cdf*.pdf"
+echo "  Dataset statistics      -> printed above (Phase 3)"
+echo "  FCC plots (Q1/Q2/Q3)    -> plots/kstar_cdf*.pdf (staged in paper/figures/)"
 echo "  Accuracy tables         -> results/{prob_vs_logit,enet_vs_glasso}.{csv,tex}"
+echo "  Explanation-size table  -> results/explanation_sizes.{csv,tex}"
+echo "  Appendix algo tables    -> results/algo_tables.tex"
 echo "  Algorithm comparison    -> results/algo_{heuristics,growshrink}.csv"
