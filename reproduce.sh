@@ -3,7 +3,7 @@
 # Reproduce every result in the paper, end to end.
 #
 #   Dataset statistics            -- printed by Phase 3
-#   FCC plots (Q1/Q2/Q3)          -- plots/kstar_cdf*.pdf, copied to paper/figures/
+#   FCC plots (Q1/Q2/Q3)          -- plots/kstar_cdf*.pdf
 #   Accuracy tables               -- results/{prob_vs_logit,enet_vs_glasso}.{csv,tex}
 #   Explanation-size table        -- results/explanation_sizes.{csv,tex}
 #   Appendix algorithm tables     -- results/algo_tables.tex
@@ -293,9 +293,13 @@ score_concepts labo_cub_filtered.txt
 # the ones whose scores are absent, so CIFAR-100 drops out on a clean tree. A
 # leftover score file from an earlier run would silently pull it back in, which
 # on LaBo's CIFAR-100 vocabulary costs hours -- so say so rather than surprise.
-stale_cifar=$(ls features/cifar100_*_scores.npz 2>/dev/null | wc -l)
-if [ "$stale_cifar" -gt 0 ]; then
-    echo "### WARNING: $stale_cifar CIFAR-100 score file(s) present under features/."
+# A glob into an array, not `ls | wc -l`: under `set -euo pipefail` an ls that
+# matches nothing exits nonzero and silently kills the whole run.
+shopt -s nullglob
+stale_cifar=(features/cifar100_*_scores.npz)
+shopt -u nullglob
+if [ "${#stale_cifar[@]}" -gt 0 ]; then
+    echo "### WARNING: ${#stale_cifar[@]} CIFAR-100 score file(s) present under features/."
     echo "###   CIFAR-100 is excluded from the paper, but Phases 6 and 12 will still"
     echo "###   process these cells. Remove features/cifar100_*_scores.npz to skip them."
 fi
@@ -403,20 +407,9 @@ uv run python explanation_sizes.py
 echo "### Phase 14: algorithm tables -> results/algo_tables.tex ###"
 uv run python algo_tables.py
 
-# --- Phase 15: stage the figures for the paper -------------------------------
-# The paper includes figures/<name>.pdf; plots/ is where they are generated.
-echo "### Phase 15: staging plots into paper/figures/ ###"
-if [ -d paper ]; then
-    mkdir -p paper/figures
-    cp -f plots/*.pdf paper/figures/
-    echo "  copied $(ls plots/*.pdf | wc -l) panels into paper/figures/"
-else
-    echo "  (no paper/ directory here, skipping)"
-fi
-
 echo "### DONE. Outputs:"
 echo "  Dataset statistics      -> printed above (Phase 3)"
-echo "  FCC plots (Q1/Q2/Q3)    -> plots/kstar_cdf*.pdf (staged in paper/figures/)"
+echo "  FCC plots (Q1/Q2/Q3)    -> plots/kstar_cdf*.pdf"
 echo "  Accuracy tables         -> results/{prob_vs_logit,enet_vs_glasso}.{csv,tex}"
 echo "  Explanation-size table  -> results/explanation_sizes.{csv,tex}"
 echo "  Appendix algo tables    -> results/algo_tables.tex"
