@@ -132,18 +132,21 @@ else
 fi
 
 # CIFAR-100: Q3-only (no concept annotations) -- see ccbm.data.load_cifar100.
-if [ -d datasets/CIFAR100/cifar-100-python ]; then
-    echo "  datasets/CIFAR100 already present, skipping"
-else
-    echo "  downloading CIFAR-100 (~170MB)..."
-    mkdir -p datasets/CIFAR100
-    if curl -sL --fail "https://www.cs.toronto.edu/~kriz/cifar-100-python.tar.gz" -o /tmp/cifar-100-python.tar.gz; then
-        tar xzf /tmp/cifar-100-python.tar.gz -C datasets/CIFAR100
-        rm -f /tmp/cifar-100-python.tar.gz
-    else
-        echo "  WARNING: CIFAR-100 download failed, skipping"
-    fi
-fi
+# NOT part of the submission: no CIFAR-100 result appears in the paper, and its
+# LaBo vocabulary is the single most expensive cell here. The Python side still
+# supports it -- uncomment this block and the four marked below to bring it back.
+# if [ -d datasets/CIFAR100/cifar-100-python ]; then
+#     echo "  datasets/CIFAR100 already present, skipping"
+# else
+#     echo "  downloading CIFAR-100 (~170MB)..."
+#     mkdir -p datasets/CIFAR100
+#     if curl -sL --fail "https://www.cs.toronto.edu/~kriz/cifar-100-python.tar.gz" -o /tmp/cifar-100-python.tar.gz; then
+#         tar xzf /tmp/cifar-100-python.tar.gz -C datasets/CIFAR100
+#         rm -f /tmp/cifar-100-python.tar.gz
+#     else
+#         echo "  WARNING: CIFAR-100 download failed, skipping"
+#     fi
+# fi
 
 # Q3 concept vocabularies, recovered as-is from the LF-CBM/VLG-CBM releases.
 mkdir -p datasets/concept_vocabularies
@@ -161,8 +164,9 @@ download_vocab lfcbm_cub_filtered.txt \
     "https://raw.githubusercontent.com/Trustworthy-ML-Lab/Label-free-CBM/main/data/concept_sets/cub_filtered.txt"
 download_vocab vlgcbm_cub_filtered.txt \
     "https://raw.githubusercontent.com/Trustworthy-ML-Lab/VLG-CBM/main/concept_files/cub_filtered.txt"
-download_vocab lfcbm_cifar100_filtered.txt \
-    "https://raw.githubusercontent.com/Trustworthy-ML-Lab/Label-free-CBM/main/data/concept_sets/cifar100_filtered.txt"
+# CIFAR-100 vocabulary (1/4): not in the submission, see Phase 2's note.
+# download_vocab lfcbm_cifar100_filtered.txt \
+#     "https://raw.githubusercontent.com/Trustworthy-ML-Lab/Label-free-CBM/main/data/concept_sets/cifar100_filtered.txt"
 # No vlgcbm_cifar100: on CIFAR-100 VLG-CBM's released vocabulary is
 # byte-identical to LF-CBM's, and this codebase only implements LF-CBM's
 # CLIP-cosine-similarity activation, not VLG-CBM's Grounding-DINO one -- the
@@ -204,13 +208,14 @@ PY
     fi
 }
 download_labo_vocab cub CUB
-download_labo_vocab cifar100 CIFAR100
+# CIFAR-100 vocabulary (2/4): not in the submission, see Phase 2's note.
+# download_labo_vocab cifar100 CIFAR100
 
 echo
 fi  # SKIP_DOWNLOAD
 
-# --- Phase 3: Table 1 (dataset statistics) -----------------------------------
-echo "### Phase 3: Table 1 -- dataset statistics ###"
+# --- Phase 3: dataset statistics ---------------------------------------------
+echo "### Phase 3: dataset statistics ###"
 uv run python - <<'PY'
 from ccbm.data import DATASETS
 
@@ -245,7 +250,8 @@ extract_features cub CUB_200_2011 attributes.txt
 extract_features celeba CelebA list_attr_celeba.csv
 extract_features derm7pt Derm7pt meta/meta.csv
 extract_features wbcatt WBCAtt PBC_dataset_normal_DIB
-extract_features cifar100 CIFAR100 cifar-100-python
+# CIFAR-100 features (3/4): not in the submission, see Phase 2's note.
+# extract_features cifar100 CIFAR100 cifar-100-python
 
 # --- Phase 5: zero-shot concept scores (Q3) ----------------------------------
 # clip-cutoff=0.25 is LF-CBM's own released default for dropping low-similarity
@@ -279,8 +285,20 @@ score_concepts() {
 score_concepts lfcbm_cub_filtered.txt 0.25
 score_concepts vlgcbm_cub_filtered.txt 0.25
 score_concepts labo_cub_filtered.txt
-score_concepts lfcbm_cifar100_filtered.txt 0.25 cifar100
-score_concepts labo_cifar100_filtered.txt "" cifar100
+# CIFAR-100 scores (4/4): not in the submission, see Phase 2's note.
+# score_concepts lfcbm_cifar100_filtered.txt 0.25 cifar100
+# score_concepts labo_cifar100_filtered.txt "" cifar100
+
+# Phases 6 and 12 enumerate every vocabulary in kstar_cdf_vlm.VOCABS and skip
+# the ones whose scores are absent, so CIFAR-100 drops out on a clean tree. A
+# leftover score file from an earlier run would silently pull it back in, which
+# on LaBo's CIFAR-100 vocabulary costs hours -- so say so rather than surprise.
+stale_cifar=$(ls features/cifar100_*_scores.npz 2>/dev/null | wc -l)
+if [ "$stale_cifar" -gt 0 ]; then
+    echo "### WARNING: $stale_cifar CIFAR-100 score file(s) present under features/."
+    echo "###   CIFAR-100 is excluded from the paper, but Phases 6 and 12 will still"
+    echo "###   process these cells. Remove features/cifar100_*_scores.npz to skip them."
+fi
 
 # --- Phase 6: CDF lambda calibration -----------------------------------------
 # One operating point per (regime, dataset, repr, penalty) cell: the sparsest
@@ -331,15 +349,14 @@ run_kstar_cdf derm7pt
 run_kstar_cdf wbcatt
 
 # --- Phase 9 (Q3): VLM-CBM k*-CDF plots --------------------------------------
-# Released vocabularies x four penalties, with activations left on the
+# Released vocabularies x three penalties, with activations left on the
 # hypersphere as the original methods use them and C* = [-1,1]. Ordered
 # cheapest-vocabulary-first: cost grows superlinearly in vocabulary size, so
 # LaBo (thousands of concepts) is far more expensive than the others -- see
 # ccbm.cdf.N_SAMPLE_OVERRIDES before running it on a new dataset.
 echo "### Phase 9 (Q3): VLM-CBM k*-CDF plots -> plots/kstar_cdf_vlm_*.pdf ###"
 WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf_vlm.py \
-    lfcbm_cub_filtered vlgcbm_cub_filtered lfcbm_cifar100_filtered \
-    labo_cub_filtered labo_cifar100_filtered $REFIT
+    lfcbm_cub_filtered vlgcbm_cub_filtered labo_cub_filtered $REFIT
 
 # --- Phase 10: prob-vs-logit accuracy ----------------------------------------
 # Does modeling concepts as bounded probabilities cost concept or label F1
