@@ -75,7 +75,7 @@ SERIES = [
     ("activation", "TopK-Act", "o", "#1b9e77", 8.0, 2.2),
     ("weight", "TopK-Wei", "s", "#d95f02", 5.8, 1.8),
     ("product", "TopK-Prod", "^", "#7570b3", 4.0, 1.5),
-    ("gs", "EA", "D", "#e7298a", 2.4, 1.2),
+    ("gs", "EA+", "D", "#e7298a", 2.4, 1.2),
 ]
 
 # Figures are included at 0.315\linewidth (~1.73in), so anything authored much
@@ -218,17 +218,16 @@ def sample_idx(n: int, n_sample: int = N_SAMPLE, seed: int = SEED) -> np.ndarray
     return rng.choice(n, size=min(n_sample, n), replace=False)
 
 
-def plot_cdf(kstars: dict[str, np.ndarray], k_total: int, out_path: Path,
-             legend_title: str | None = None) -> None:
-    """One CDF panel. There is no axes title: the cell's identity and its
-    footprint/F1/n/lambda live in the legend title (see `legend_head`), which
-    is the only text large enough to read at the size these are included at."""
+def plot_cdf(kstars: dict[str, np.ndarray], k_total: int, out_path: Path) -> None:
+    """One faithfulness-compactness curve (FCC) panel: per algorithm, the
+    cumulative percentage of explained instances admitting a (weak) AXp within
+    budget k. No title and no annotation -- the caption identifies the cell."""
     fig, ax = plt.subplots(figsize=FIGSIZE)
     ks = np.arange(0, k_total + 1)
     step = max(1, k_total // 12)
     for i, (key, label, marker, color, size, lw) in enumerate(SERIES):
         arr = kstars[key]
-        cdf = np.array([np.mean(arr <= k) for k in ks])
+        cdf = np.array([100.0 * np.mean(arr <= k) for k in ks])
         ax.plot(
             ks, cdf, marker=marker, color=color, label=label, linewidth=lw,
             markersize=size, markeredgewidth=0.6, markeredgecolor="white",
@@ -236,32 +235,21 @@ def plot_cdf(kstars: dict[str, np.ndarray], k_total: int, out_path: Path,
             # along x as well as by size.
             markevery=(i * max(1, step // 4), step), zorder=2 + i,
         )
-    ax.set_xlabel("$k$", fontsize=FONT_AXIS)
-    ax.set_ylabel("fraction with $k^\\star \\leq k$", fontsize=FONT_AXIS)
-    ax.set_ylim(-0.02, 1.02)
+    ax.set_xlabel("budget $k$", fontsize=FONT_AXIS)
+    ax.set_ylabel("% weak AXps", fontsize=FONT_AXIS)
+    ax.set_ylim(-2, 102)
     ax.tick_params(labelsize=FONT_TICK)
-    # Lower right, always: a CDF rises from (0,0) to (k,1), so that corner is
-    # the one region guaranteed to be free of curve in every cell. Two columns
-    # keeps the block short enough not to crowd a panel this small.
-    ax.legend(fontsize=FONT_LEGEND, title=legend_title, title_fontsize=FONT_LEGEND,
-              loc="lower right", ncol=2, framealpha=0.72, borderpad=0.35,
-              labelspacing=0.25, columnspacing=1.0, handlelength=1.4,
-              handletextpad=0.4, borderaxespad=0.3)
+    # Lower right, always: an FCC rises from (0,0) to (k,100), so that corner
+    # is the one region guaranteed to be free of curve in every cell.
+    ax.legend(fontsize=FONT_LEGEND, loc="lower right", ncol=2, framealpha=0.72,
+              borderpad=0.35, labelspacing=0.25, columnspacing=1.0,
+              handlelength=1.4, handletextpad=0.4, borderaxespad=0.3)
     ax.grid(True, alpha=0.3)
     fig.tight_layout(pad=0.3)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path)
     plt.close(fig)
     print(f"  wrote {out_path}", flush=True)
-
-
-def legend_head(head: str, fp: int, k_total: int, f1: float, n_note: str,
-                lam: float) -> str:
-    """Legend title: what this cell IS on line 1, what it achieved on line 2.
-    `head` is "<dataset> - <representation> (<penalty>)"; `n_note` is the whole
-    "n=..." fragment (Q1 may add a distinct-row count)."""
-    return (f"{head}\n"
-            f"fp {fp}/{k_total} · $F_1$ {f1:.3f} · {n_note} · $\\lambda$={lam:.3g}")
 
 
 def run_cell(
@@ -281,13 +269,14 @@ def run_cell(
     refit: bool,
     tag: str,
     y_te: np.ndarray,
-    head: str,
-    n_note: str | None = None,
 ) -> None:
     """One CDF cell: skip-if-plotted -> resolve lambda -> fit (cached on disk)
     -> k*/grow-shrink -> plot. Returns silently if already plotted or if the
     lambda is missing from the cache."""
-    if out_path.exists() and not refit:
+    # Both artefacts, not just the plot: the per-instance dump feeds
+    # explanation_sizes.py, so a cell whose dump is missing must recompute.
+    dump_path = kstar_path(regime, key, repr_name, penalty)
+    if out_path.exists() and dump_path.exists() and not refit:
         print(f"[{tag}] {out_path} present, skipping (--refit to recompute)", flush=True)
         return
     k = C_te.shape[1]
@@ -314,6 +303,5 @@ def run_cell(
     print(f"[{tag}] footprint={fp}/{k} macro-F1={f1:.4f}; computing k* on "
           f"{len(idx)} instances...", flush=True)
     kstars = per_instance_kstar(W, b, C_te[idx], y_hat[idx], groups, box)
-    save_kstar(kstar_path(regime, key, repr_name, penalty), idx, kstars)
-    plot_cdf(kstars, k_total=k, out_path=out_path,
-             legend_title=legend_head(head, fp, k, f1, n_note or f"n={len(idx)}", lam))
+    save_kstar(dump_path, idx, kstars)
+    plot_cdf(kstars, k_total=k, out_path=out_path)

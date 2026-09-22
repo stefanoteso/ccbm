@@ -81,9 +81,6 @@ def run_dataset(key: str, refit: bool = False) -> None:
     print(f"  {key}: k={k} groups={len(groups)} train={len(y_tr)} test={len(y_te)} "
           f"(CDF over {len(idx)})", flush=True)
 
-    n_distinct = len(np.unique(C_te[idx], axis=0))
-    n_note = f"n={len(idx)}" if n_distinct == len(idx) else f"n={len(idx)} (\\leq{n_distinct} distinct)"
-
     for penalty in ds.penalties:
         # box=None -> the default [0,1] box plus a simplex per group, which is
         # the right C* for ground-truth binary concepts with one-hot categories.
@@ -92,8 +89,7 @@ def run_dataset(key: str, refit: bool = False) -> None:
             C_tr=C_tr, y_tr=y_tr, C_te=C_te, y_te=y_te,
             groups=groups, box=None, idx=idx, cache=cache,
             out_path=OUT_DIR / f"kstar_cdf_linear_{key}_{penalty}.pdf",
-            head=f"{ds.display} · GT concepts ({penalty})",
-            refit=refit, tag=f"{key}/{penalty}", n_note=n_note,
+            refit=refit, tag=f"{key}/{penalty}",
         )
 
 

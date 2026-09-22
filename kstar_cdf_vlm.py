@@ -103,7 +103,6 @@ def run_vocab(vocab: str, refit: bool = False) -> None:
             C_tr=C_tr, y_tr=y_tr, C_te=C_te, y_te=y_te,
             groups=[], box=box, idx=idx, cache=cache,
             out_path=OUT_DIR / f"kstar_cdf_vlm_{vocab}_{penalty}.pdf",
-            head=f"{display} / {_DATASET_TITLES[dataset]} · cos-sim ({penalty})",
             refit=refit, tag=f"{vocab}/{penalty}",
         )
 

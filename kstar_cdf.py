@@ -46,7 +46,6 @@ from ccbm.cdf import (
     footprint,
     kstar_path,
     lam_key,
-    legend_head,
     load_lambda_cache,
     per_instance_kstar,
     plot_cdf,
@@ -85,15 +84,6 @@ _DATASETS = {
     "wbcatt": DatasetConfig("wbcatt", "WBCAtt", Path("models/wbcatt_backbone"),
                             has_real_groups=True),
 }
-
-# Short: these go in the legend title, not an axes title.
-_REPR_TITLES = {
-    "prob": "probabilities",
-    "logit": "logits",
-    "relu": "ReLU",
-    "selective": "Selective CBM",
-}
-
 
 def _load_or_fit_probe(path: Path, Z_tr, C_gt_tr, groups: list) -> "object":
     """Cached concept probe at `path`, fit on the train split if absent.
@@ -181,7 +171,6 @@ def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
                 C_tr=C_tr, y_tr=y_tr, C_te=C_te, y_te=y_te,
                 groups=cert_groups, box=box, idx=idx, cache=cache,
                 out_path=OUT_DIR / f"kstar_cdf_{ds.key}_{repr_name}_{penalty}.pdf",
-                head=f"{ds.display} · {_REPR_TITLES[repr_name]} ({penalty})",
                 refit=refit, tag=f"{ds.key}/{repr_name}/{penalty}",
             )
 
@@ -223,10 +212,7 @@ def _run_selective(ds, raw_probe, Z_tr, y_tr, Z_te, y_te, idx, cache, refit) -> 
           f"{len(idx)} instances...", flush=True)
     kstars = per_instance_kstar(res.W, res.b, P_te[idx], y_hat[idx], [], box)
     save_kstar(kstar_path(REGIME, ds.key, "selective", "enet"), idx, kstars)
-    plot_cdf(kstars, k_total=k, out_path=out_path,
-             legend_title=legend_head(
-                 f"{ds.display} · {_REPR_TITLES['selective']} (enet)",
-                 footprint(res.W), k, f1, f"n={len(idx)}", lam_w))
+    plot_cdf(kstars, k_total=k, out_path=out_path)
 
 
 def main() -> None:
