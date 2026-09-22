@@ -314,7 +314,7 @@ WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf_linear.py $REFIT
 # Four concept representations -- probabilities ([0,1] + simplex), logits
 # ((-inf,+inf)), ReLU activations ([0,+inf), the one-sided clip used by CBM-AUC
 # and Selective CBM's gate), and Selective CBM itself (learned gate, certified
-# in pi-space) -- crossed with dense/lasso/elastic-net/group-lasso. The concept
+# in pi-space) -- crossed with dense/elastic-net/group-lasso. The concept
 # probes are fit and cached under models/<dataset>_backbone/ on first use.
 echo "### Phase 8 (Q2): real-backbone k*-CDF plots -> plots/kstar_cdf_*.pdf ###"
 run_kstar_cdf() {

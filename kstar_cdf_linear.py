@@ -3,7 +3,7 @@ truth concept labels -- no backbone, no probe. Same four datasets as Q2,
 fit directly on their ground-truth concept labels.
 
 No representation axis -- concepts are already bounded [0,1] -- only the
-sparsification strategy (dense/lasso/enet/glasso; glasso omitted for CelebA,
+sparsification strategy (dense/enet/glasso; glasso omitted for CelebA,
 which has no attribute groups). C* = [0,1]^k + simplex per group: bounded
 and declared, so Prop 1's precondition fails throughout Q1 by construction.
 This is the CONTROL for Q2.
@@ -38,8 +38,8 @@ from ccbm.data import DATASETS
 
 REGIME = "linear"
 REPR = "gt"  # ground-truth binary concepts; no representation axis in Q1
-_ALL_PENALTIES = ("dense", "lasso", "glasso", "enet")
-_NO_GLASSO = ("dense", "lasso", "enet")  # CelebA: no real attribute groups
+_ALL_PENALTIES = ("dense", "enet", "glasso")
+_NO_GLASSO = ("dense", "enet")  # CelebA: no real attribute groups
 
 
 @dataclass(frozen=True)

@@ -35,7 +35,7 @@ from ccbm.features import DEFAULT_CLIP_MODEL
 
 REGIME = "vlm"
 REPR = "sim"  # raw CLIP cosine similarities, left on the hypersphere
-PENALTY_LIST = ("dense", "lasso", "glasso", "enet")
+PENALTY_LIST = ("dense", "enet", "glasso")
 
 # vocab key -> (display name, dataset key). Cheapest first: LF-CBM's ~900
 # concepts before LaBo's ~5-10k. VLG-CBM has no CIFAR-100 entry: on that

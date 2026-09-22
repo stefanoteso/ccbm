@@ -1,6 +1,6 @@
 """Q2: k*/grow-shrink CDF plots on the real CLIP-backbone datasets.
 
-Four concept representations x four sparsification strategies per dataset.
+Four concept representations x three sparsification strategies per dataset.
 Representations differ ONLY in the adversary's admissible set C*:
 
   * "prob"      -- cached probe (sigmoid + softmax per group). C* = [0,1]^k
@@ -13,11 +13,12 @@ Representations differ ONLY in the adversary's admissible set C*:
   * "selective" -- Selective CBM (Schrodi et al. 2025): pi(c) = max(0, c-o),
                    o trainable. Certified in pi-space over the gate-
                    transformed box (see ccbm.selective). One cell per
-                   dataset, not crossed with the four penalties -- it's a
+                   dataset, not crossed with the penalties -- it's a
                    model with its own elastic net, not a fifth penalty.
 
-CelebA has no attribute categories, so its "prob" has no simplex and group
-lasso is omitted (redundant with lasso on a 2-class target).
+CelebA has no attribute categories, so its "prob" has no simplex, and group
+lasso is omitted: with a 2-class target every group is a 2-vector, which makes
+the penalty an unstructured one wearing a structured label.
 
 Lambdas come from results/cdf_lambdas.json; a missing one skips the cell.
 Skips a cell whose output PDF already exists -- pass --refit to force it.
@@ -61,9 +62,10 @@ from ccbm.selective import fit_selective_layer, gate, gate_box
 
 REGIME = "backbone"
 
-_ALL_PENALTIES = ("dense", "lasso", "glasso", "enet")
-# CelebA: group lasso collapses to lasso (2-class target, no attribute groups).
-_NO_GLASSO = ("dense", "lasso", "enet")
+_ALL_PENALTIES = ("dense", "enet", "glasso")
+# CelebA: no attribute groups, and a 2-class target leaves group lasso with
+# nothing structured to exploit.
+_NO_GLASSO = ("dense", "enet")
 
 
 @dataclass(frozen=True)

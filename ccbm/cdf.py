@@ -33,8 +33,6 @@ from ccbm.group_lasso import (
     fit_elastic_net_multinomial,
     fit_group_lasso_layer,
     fit_group_lasso_multinomial,
-    fit_lasso_layer,
-    fit_lasso_multinomial,
 )
 from ccbm.model import fit_inference_layer, label_f1
 from ccbm.parallel import init_single_threaded_worker
@@ -87,18 +85,16 @@ FONT_AXIS, FONT_TICK, FONT_LEGEND = 11, 9.5, 7.8
 # Single source of truth for the sparse penalties. calibrate_cdf_lambdas.py
 # reads this directly (it needs .converged) so it can't drift from PENALTIES.
 MULTINOMIAL_FITTERS: dict[str, callable] = {
-    "lasso": fit_lasso_multinomial,
     "glasso": fit_group_lasso_multinomial,
     "enet": lambda C, y, lam, **kw: fit_elastic_net_multinomial(C, y, lam, alpha=ALPHA, **kw),
 }
-CALIBRATED_PENALTIES = ("lasso", "glasso", "enet")
+CALIBRATED_PENALTIES = ("glasso", "enet")
 DENSE_LAM = 1.0
 
 # "dense" is a fixed weak L2, never calibrated. Wraps the *_layer variants
 # (not MULTINOMIAL_FITTERS) because those carry the non-convergence warning.
 PENALTIES: dict[str, callable] = {
     "dense": lambda C, y, lam: fit_inference_layer(C, y, sparse=False, lam=lam),
-    "lasso": lambda C, y, lam: fit_lasso_layer(C, y, lam, max_iter=MAX_ITER, verbose=False),
     "glasso": lambda C, y, lam: fit_group_lasso_layer(C, y, lam, max_iter=MAX_ITER, verbose=False),
     "enet": lambda C, y, lam: fit_elastic_net_layer(
         C, y, lam, alpha=ALPHA, max_iter=MAX_ITER, verbose=False
