@@ -78,7 +78,9 @@ SERIES = [
 
 # Figures are included at 0.315\linewidth (~1.73in), so anything authored much
 # wider than this is scaled down and its text with it. Author near final size.
-FIGSIZE = (3.1, 2.5)
+# Squeezed 12% vertically against the width: the panels tile three to a row and
+# often four rows deep, so height is the scarce dimension on the page.
+FIGSIZE = (3.1, 2.2)
 FONT_AXIS, FONT_TICK, FONT_LEGEND = 11, 9.5, 7.8
 
 # --- penalties ---------------------------------------------------------------
