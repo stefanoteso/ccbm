@@ -36,7 +36,6 @@ from ccbm.cdf import (
     load_lambda_cache,
     save_lambda_cache,
 )
-from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
 from ccbm.model import label_f1
 from ccbm.parallel import init_single_threaded_worker
@@ -48,8 +47,6 @@ import kstar_cdf_vlm as q3
 _F1_BUDGET = 0.90
 _GRID_N = 14
 _SEED_LAM = 1e-5  # far below any collapse point observed across datasets
-# Selective CBM's joint (lam_w, lam_pi) grid. Deliberately coarse: each point
-# is a full joint fit of (W, b, o), far more expensive than one FISTA solve.
 _SELECTIVE_LAM_W = (1e-4, 8e-4, 4e-3, 2e-2)
 _SELECTIVE_LAM_PI = (1e-5, 1e-4, 1e-3)
 
@@ -99,17 +96,6 @@ def _bracket(penalty, C_tr, y_tr, growth: float = 3.0, max_steps: int = 30):
             return lo, lam
         lam *= growth
     return lo, lam
-
-
-def _selection_split(C_va, y_va, C_te, y_te, tag: str):
-    """(C, y) to select lambda on: validation when it exists, else test with a
-    loud warning. Never silently falls back -- selecting on the split the CDFs
-    are computed over biases the reported F1 and fits lambda to test noise."""
-    if C_va is not None and len(y_va) > 0:
-        return C_va, y_va
-    print(f"  [{tag}] WARNING: no validation instances available; selecting lambda on "
-          f"TEST. Reported F1 at this lambda is optimistically biased.", flush=True)
-    return C_te, y_te
 
 
 def dense_reference(C_tr, y_tr, C_sel, y_sel):
@@ -189,18 +175,19 @@ def run_backbone(cache: dict) -> None:
         Z_tr, C_gt_tr = feat["features"][tr], feat["concept_labels"][tr]
         y_tr = feat["labels"][tr].astype(int)
         Z_va, y_va = feat["features"][va], feat["labels"][va].astype(int)
-        Z_te, y_te = load_test_features_and_labels(feat)
         prob_probe, raw_probe = q2.load_probes(ds, Z_tr, C_gt_tr)
-        # Same three representations the plot script builds, on train and on the
-        # selection split -- via q2.repr_matrices so the definitions cannot drift.
+        # Same three representations the plot script builds, on train and on
+        # validation -- via q2.repr_matrices so the definitions cannot drift.
+        # Lambda is selected on validation, never on test: the test split is
+        # the one the CDFs are computed over, so selecting there would fit
+        # lambda to test noise and bias every F1 this cell reports. It is not
+        # loaded here at all, and a dataset with no validation split raises
+        # below rather than quietly falling back to something else.
         M_tr = q2.repr_matrices(prob_probe, raw_probe, Z_tr)
         M_va = q2.repr_matrices(prob_probe, raw_probe, Z_va) if va.any() else {}
-        M_te = q2.repr_matrices(prob_probe, raw_probe, Z_te)
 
         for repr_name, C_tr in M_tr.items():
-            C_sel, y_sel = _selection_split(
-                M_va.get(repr_name), y_va, M_te[repr_name], y_te, f"{key}/{repr_name}"
-            )
+            C_sel, y_sel = M_va[repr_name], y_va
             d_macro, d_micro, d_fp = dense_reference(C_tr, y_tr, C_sel, y_sel)
             print(f" [{key}/{repr_name}] dense macro-F1={d_macro:.4f} "
                   f"micro-F1={d_micro:.4f} footprint={d_fp} "
@@ -214,9 +201,7 @@ def run_backbone(cache: dict) -> None:
                     cache[lam_key(q2.REGIME, key, repr_name, penalty)] = r
 
         C_tr = raw_probe.raw_activations(Z_tr)
-        C_sel, y_sel = _selection_split(
-            M_va.get("logit"), y_va, M_te["logit"], y_te, f"{key}/selective"
-        )
+        C_sel, y_sel = M_va["logit"], y_va
         d_macro, d_micro, _fp = dense_reference(C_tr, y_tr, C_sel, y_sel)
         r = calibrate_selective(C_tr, y_tr, C_sel, y_sel, d_macro, d_micro, key)
         if r:
@@ -229,10 +214,10 @@ def run_vlm(cache: dict) -> None:
         if not q3.scores_path(vocab, dataset).exists():
             print(f"  (skipping {vocab} -- scores not present)", flush=True)
             continue
-        C_tr, y_tr, C_va, y_va, C_te, y_te = q3.load_scores(vocab, dataset)
-        C_sel, y_sel = _selection_split(C_va, y_va, C_te, y_te, f"vlm/{vocab}")
+        C_tr, y_tr, C_va, y_va, _C_te, _y_te = q3.load_scores(vocab, dataset)
+        C_sel, y_sel = C_va, y_va
         d_macro, d_micro, d_fp = dense_reference(C_tr, y_tr, C_sel, y_sel)
-        print(f"  k={C_te.shape[1]} dense macro-F1={d_macro:.4f} micro-F1={d_micro:.4f} "
+        print(f"  k={C_tr.shape[1]} dense macro-F1={d_macro:.4f} micro-F1={d_micro:.4f} "
               f"footprint={d_fp} (selection split n={len(y_sel)})", flush=True)
         for penalty in MULTINOMIAL_FITTERS:
             r = calibrate_cell(penalty, C_tr, y_tr, C_sel, y_sel, d_macro, d_micro,
