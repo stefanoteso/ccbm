@@ -14,11 +14,6 @@ def feature_path(dataset: str, model: str = DEFAULT_CLIP_MODEL) -> Path:
     return Path(f"features/{dataset}_{model.lower()}_clip.npz")
 
 
-def chunk_dir(dataset: str, model: str = DEFAULT_CLIP_MODEL) -> Path:
-    """Per-batch resumable .npy chunks, before consolidation."""
-    return Path(f"features/{dataset}_{model.lower()}_clip_chunks")
-
-
 def load_features(path: str | Path) -> dict[str, np.ndarray]:
     """Load a cached feature .npz, re-deriving the val bucket.
 

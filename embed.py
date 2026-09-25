@@ -1,13 +1,7 @@
 """Extract CLIP features for supported (image-based) datasets.
 
-Goes through open_clip. ViT-L-14-quickgelu/pretrained="openai" -- used by
-every reported result/table -- is OpenAI's original released checkpoint
-(open_clip's "openai" tag exists specifically to load those original weights
-rather than a LAION retrain).
-
 Requires the `features` optional dependency group plus an accelerator group,
-`cpu` or `gpu` (mutually exclusive -- see pyproject.toml's tool.uv.sources,
-which points `gpu` at CUDA 13.2 wheels).
+`cpu` or `gpu` (mutually exclusive -- see pyproject.toml's tool.uv.sources).
 
 Usage:
     uv run --extra features --extra cpu python embed.py --dataset cub --model ViT-L-14-quickgelu
@@ -28,14 +22,20 @@ from PIL import Image
 
 from ccbm.data import DATASETS as _DATASETS
 from ccbm.data import BACKBONE_DATASETS
-from ccbm.features import chunk_dir, feature_path
+from ccbm.features import DEFAULT_CLIP_MODEL, feature_path
 
-# open_clip (model, pretrained) tag, keyed by our own MODELS name.
 _OPEN_CLIP_MODELS = {
     "ViT-L-14-quickgelu": ("ViT-L-14-quickgelu", "openai"),
 }
 
 Encoder = Callable[[list[Image.Image]], np.ndarray]
+
+
+def chunk_dir(dataset: str, model: str = DEFAULT_CLIP_MODEL) -> Path:
+    """Per-batch resumable .npy chunks, before consolidation. Keyed like
+    ccbm.features.feature_path, whose .npz this directory consolidates into;
+    only this script ever writes or reads it."""
+    return Path(f"features/{dataset}_{model.lower()}_clip_chunks")
 
 
 def build_encoder(model: str, device: str) -> Encoder:
