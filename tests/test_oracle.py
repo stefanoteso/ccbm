@@ -3,7 +3,7 @@ import itertools
 import numpy as np
 import pytest
 
-from ccbm.certify import min_universal_caxp
+from ccbm.oracle import min_universal_caxp
 from ccbm.oracle import (
     _min_affine_over_bounded_simplex,
     grow_shrink,

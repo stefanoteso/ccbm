@@ -9,6 +9,10 @@ solver. Cross-checked against brute force in tests/test_oracle.py.
 
 The box is passed in, not baked into the model, so callers pick the one their
 experiment calls for.
+
+Also holds Prop 2's closed-form minimum-support universal CAXp, which shares
+the per-rival half-space coefficients with the oracle and is what the tests
+check the oracle against.
 """
 
 from __future__ import annotations
@@ -17,7 +21,28 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ccbm.certify import rival_diffs
+
+def rival_diffs(W: np.ndarray, b: np.ndarray, y: int) -> tuple[np.ndarray, np.ndarray]:
+    """(A, b0), one row per rival y' != y in class order. "y stays predicted"
+    is exactly A @ c' + b0 >= 0 elementwise."""
+    m = W.shape[0]
+    rivals = [yp for yp in range(m) if yp != y]
+    A = W[y] - W[rivals]
+    b0 = b[y] - b[rivals]
+    return A, b0
+
+
+def min_universal_caxp(W: np.ndarray, b: np.ndarray, y: int) -> set[int]:
+    """Minimum-support universal CAXp: the union over rivals of concepts with
+    nonzero (w_y - w_y')_i. E is a universal CAXp iff it is a superset.
+
+    Group-UNAWARE -- assumes the adversary moves every concept independently,
+    so it is not size-comparable to a group-aware grow_shrink result. For a
+    group-aware universal endpoint use grow_shrink with an unbounded box.
+    """
+    A, _ = rival_diffs(W, b, y)
+    nonzero_cols = np.any(A != 0, axis=0)
+    return set(np.nonzero(nonzero_cols)[0].tolist())
 
 
 @dataclass(frozen=True)

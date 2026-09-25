@@ -1,6 +1,6 @@
 import numpy as np
 
-from ccbm.certify import min_universal_caxp, rival_diffs
+from ccbm.oracle import min_universal_caxp, rival_diffs
 
 
 def test_rival_diffs_binary():

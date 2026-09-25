@@ -40,7 +40,7 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUME
 
 import numpy as np
 
-from ccbm.cdf import DENSE_LAM, fit_cache_path, lam_key, load_lambda_cache, load_or_fit
+from ccbm.cdf import fit_cache_path, load_lambda_cache, load_or_fit, resolve_lam
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
 from ccbm.tables import build_rows, concept_micro_f1, micro_f1, write_csv, write_tex
@@ -81,15 +81,9 @@ def run_dataset(key: str, cache: dict) -> list[dict]:
 
     rows = []
     for penalty in _PENALTIES:
-        if penalty == "dense":
-            lam = DENSE_LAM
-        else:
-            entry = cache.get(lam_key(REGIME, ds.key, "prob", penalty))
-            if entry is None:
-                print(f"[{ds.key}/{penalty}] no calibrated lambda in results/cdf_lambdas.json "
-                      f"-- run calibrate_cdf_lambdas.py backbone; skipping", flush=True)
-                continue
-            lam = entry["lam"]
+        lam = resolve_lam(cache, REGIME, ds.key, "prob", penalty, f"{ds.key}/{penalty}")
+        if lam is None:
+            continue
         W, b = load_or_fit(penalty, C_tr, y_tr, lam,
                            fit_cache_path(REGIME, ds.key, "prob", penalty))
         lf1 = micro_f1(y_te, np.argmax(C_te @ W.T + b, axis=1))
@@ -111,16 +105,9 @@ def run_vocab(vocab: str, cache: dict) -> list[dict]:
 
     rows = []
     for penalty in _PENALTIES:
-        if penalty == "dense":
-            lam = DENSE_LAM
-        else:
-            entry = cache.get(lam_key(VLM_REGIME, vocab, VLM_REPR, penalty))
-            if entry is None:
-                print(f"[{vocab}/{penalty}] no calibrated lambda in "
-                      f"results/cdf_lambdas.json -- run calibrate_cdf_lambdas.py vlm; "
-                      f"skipping", flush=True)
-                continue
-            lam = entry["lam"]
+        lam = resolve_lam(cache, VLM_REGIME, vocab, VLM_REPR, penalty, f"{vocab}/{penalty}")
+        if lam is None:
+            continue
         W, b = load_or_fit(penalty, C_tr, y_tr, lam,
                            fit_cache_path(VLM_REGIME, vocab, VLM_REPR, penalty))
         lf1 = micro_f1(y_te, np.argmax(C_te @ W.T + b, axis=1))

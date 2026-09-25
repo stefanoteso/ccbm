@@ -90,13 +90,12 @@ MULTINOMIAL_FITTERS: dict[str, callable] = {
     "glasso": fit_group_lasso_multinomial,
     "enet": lambda C, y, lam, **kw: fit_elastic_net_multinomial(C, y, lam, alpha=ALPHA, **kw),
 }
-CALIBRATED_PENALTIES = ("glasso", "enet")
 DENSE_LAM = 1.0
 
 # "dense" is a fixed weak L2, never calibrated. Wraps the *_layer variants
 # (not MULTINOMIAL_FITTERS) because those carry the non-convergence warning.
 PENALTIES: dict[str, callable] = {
-    "dense": lambda C, y, lam: fit_inference_layer(C, y, sparse=False, lam=lam),
+    "dense": lambda C, y, lam: fit_inference_layer(C, y, lam=lam),
     "glasso": lambda C, y, lam: fit_group_lasso_layer(C, y, lam, max_iter=MAX_ITER, verbose=False),
     "enet": lambda C, y, lam: fit_elastic_net_layer(
         C, y, lam, alpha=ALPHA, max_iter=MAX_ITER, verbose=False
@@ -135,6 +134,21 @@ def lam_key(regime: str, dataset: str, repr_name: str, penalty: str) -> str:
 
 
 # --- fitted-model cache -------------------------------------------------------
+def resolve_lam(cache: dict, regime: str, key: str, repr_name: str, penalty: str,
+                tag: str) -> float | None:
+    """This cell's sparsity strength, or None if it has none and must be
+    skipped. "dense" is the fixed weak L2 and is never calibrated; every other
+    penalty must have been written to the cache by calibrate_cdf_lambdas.py."""
+    if penalty == "dense":
+        return DENSE_LAM
+    entry = cache.get(lam_key(regime, key, repr_name, penalty))
+    if entry is None:
+        print(f"[{tag}] no lambda in results/cdf_lambdas.json -- run "
+              f"calibrate_cdf_lambdas.py {regime}; skipping this cell", flush=True)
+        return None
+    return entry["lam"]
+
+
 def fit_cache_path(regime: str, key: str, repr_name: str, penalty: str) -> Path:
     """On-disk cache for one cell's fitted (W, b), keyed like lam_key. FISTA
     at backbone scale (e.g. CUB enet) can take tens of minutes and sometimes
@@ -145,14 +159,20 @@ def fit_cache_path(regime: str, key: str, repr_name: str, penalty: str) -> Path:
 
 def load_or_fit(
     penalty: str, C_tr: np.ndarray, y_tr: np.ndarray, lam: float, path: Path,
-    refit: bool = False,
+    refit: bool = False, tag: str = "",
 ) -> tuple[np.ndarray, np.ndarray]:
     """(W, b) from `path` if cached and not `refit`, else PENALTIES[penalty]
-    fits fresh and caches the result at `path`."""
+    fits fresh and caches the result at `path`. `tag` turns on the progress
+    line -- a CUB glasso fit takes tens of minutes, so callers that might
+    trigger one want to say which."""
     if path.exists() and not refit:
+        if tag:
+            print(f"[{tag}] loading cached fit from {path}", flush=True)
         with open(path, "rb") as f:
             d = pickle.load(f)
         return d["W"], d["b"]
+    if tag:
+        print(f"[{tag}] fitting (lam={lam:.6g})...", flush=True)
     W, b = PENALTIES[penalty](C_tr, y_tr, lam)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as f:
@@ -278,23 +298,13 @@ def run_cell(
         print(f"[{tag}] {out_path} present, skipping (--refit to recompute)", flush=True)
         return
     k = C_te.shape[1]
-    if penalty == "dense":
-        lam = DENSE_LAM
-    else:
-        entry = cache.get(lam_key(regime, key, repr_name, penalty))
-        if entry is None:
-            print(f"[{tag}] no lambda in results/cdf_lambdas.json -- run "
-                  f"calibrate_cdf_lambdas.py; skipping this cell", flush=True)
-            return
-        lam = entry["lam"]
+    lam = resolve_lam(cache, regime, key, repr_name, penalty, tag)
+    if lam is None:
+        return
 
-    cache_path = fit_cache_path(regime, key, repr_name, penalty)
-    if cache_path.exists() and not refit:
-        print(f"[{tag}] loading cached fit from {cache_path}", flush=True)
-        W, b = load_or_fit(penalty, C_tr, y_tr, lam, cache_path)
-    else:
-        print(f"[{tag}] fitting (lam={lam:.6g})...", flush=True)
-        W, b = load_or_fit(penalty, C_tr, y_tr, lam, cache_path, refit=True)
+    W, b = load_or_fit(penalty, C_tr, y_tr, lam,
+                       fit_cache_path(regime, key, repr_name, penalty),
+                       refit=refit, tag=tag)
 
     y_hat = np.argmax(C_te @ W.T + b, axis=1)
     fp, f1 = footprint(W), label_f1(y_te, y_hat)

@@ -19,10 +19,6 @@ def chunk_dir(dataset: str, model: str = DEFAULT_CLIP_MODEL) -> Path:
     return Path(f"features/{dataset}_{model.lower()}_clip_chunks")
 
 
-def save_features(path: str | Path, features: np.ndarray, **arrays: np.ndarray) -> None:
-    np.savez_compressed(path, features=features, **arrays)
-
-
 def load_features(path: str | Path) -> dict[str, np.ndarray]:
     """Load a cached feature .npz, re-deriving the val bucket.
 

@@ -95,7 +95,6 @@ def _spectral_norm_sq(A: np.ndarray) -> float:
 class GroupLassoResult:
     W: np.ndarray
     b: np.ndarray
-    n_iter: int
     objective_history: list[float]
     converged: bool
 
@@ -156,7 +155,7 @@ def _fista_multinomial(
         W_prev, W, b, t = W_new, W_new, b_new, t_new
 
     return GroupLassoResult(
-        W=W, b=b, n_iter=it, objective_history=history, converged=converged
+        W=W, b=b, objective_history=history, converged=converged
     )
 
 

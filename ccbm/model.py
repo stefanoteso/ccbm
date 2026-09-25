@@ -69,18 +69,6 @@ class ConceptProbe:
                 out[:, group_idx[clf.classes_]] = scores
         return out[0] if Z.ndim == 1 else out
 
-    def hard_labels(self, Z: np.ndarray) -> np.ndarray:
-        """(N, k) binary array for F1 evaluation: probability > 0.5 for
-        ungrouped concepts, argmax-is-1-rest-0 within each group."""
-        c = self.logits(Z)
-        hard = np.zeros_like(c)
-        if self.ungrouped_idx.size:
-            hard[:, self.ungrouped_idx] = (c[:, self.ungrouped_idx] > 0.5).astype(float)
-        for group_idx in self.groups:
-            winner = group_idx[np.argmax(c[:, group_idx], axis=1)]
-            hard[np.arange(c.shape[0]), winner] = 1.0
-        return hard
-
 
 def fit_concept_probe(
     Z_train: np.ndarray,
@@ -163,21 +151,15 @@ class _ConstantGroupClassifier:
 def fit_inference_layer(
     C_train: np.ndarray,
     y_train: np.ndarray,
-    sparse: bool = False,
     lam: float = 1.0,
     max_iter: int = 2000,
     verbose: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Fit the linear inference layer: concept activations -> class.
-    Returns (W, b), W (m, k), b (m,).
-
-    `lam` is the STRENGTH (larger = sparser). Dense uses sklearn L-BFGS with
-    C=1/lam; sparse delegates to fit_lasso_layer, which takes lam directly.
+    """Fit the DENSE linear inference layer: concept activations -> class.
+    Returns (W, b), W (m, k), b (m,). `lam` is the STRENGTH (larger = sparser),
+    passed to sklearn L-BFGS as C=1/lam. The sparse penalties live in
+    ccbm.group_lasso and are wired up in ccbm.cdf.PENALTIES.
     """
-    if sparse:
-        from ccbm.group_lasso import fit_lasso_layer
-
-        return fit_lasso_layer(C_train, y_train, lam=lam, max_iter=max_iter, verbose=verbose)
     # NOTE: ground-truth (or otherwise near-perfectly class-predictive)
     # concept labels can make classes near-linearly-separable, in which
     # case a very weak penalty (lam near 0, i.e. large C) makes L-BFGS

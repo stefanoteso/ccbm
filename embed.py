@@ -28,13 +28,12 @@ from PIL import Image
 
 from ccbm.data import DATASETS as _DATASETS
 from ccbm.data import BACKBONE_DATASETS
-from ccbm.features import chunk_dir, feature_path, save_features
+from ccbm.features import chunk_dir, feature_path
 
 # open_clip (model, pretrained) tag, keyed by our own MODELS name.
 _OPEN_CLIP_MODELS = {
     "ViT-L-14-quickgelu": ("ViT-L-14-quickgelu", "openai"),
 }
-MODELS = list(_OPEN_CLIP_MODELS)
 
 Encoder = Callable[[list[Image.Image]], np.ndarray]
 
@@ -116,7 +115,7 @@ def main() -> None:
     # cifar100 is image-based but concept-free -- feeds only Q3, not
     # BACKBONE_DATASETS' GT-concept regime -- so it's allowed here directly.
     parser.add_argument("--dataset", choices=(*BACKBONE_DATASETS, "cifar100"), required=True)
-    parser.add_argument("--model", choices=MODELS, required=True)
+    parser.add_argument("--model", choices=list(_OPEN_CLIP_MODELS), required=True)
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--batch-size", type=int, default=256)
     args = parser.parse_args()
@@ -148,7 +147,7 @@ def main() -> None:
     print(f"consolidated features shape {features.shape}")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    save_features(
+    np.savez_compressed(
         out_path,
         features=features,
         concept_labels=data.concept_labels,

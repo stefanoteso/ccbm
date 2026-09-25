@@ -50,13 +50,12 @@ from pathlib import Path
 import numpy as np
 
 from ccbm.cdf import (
-    DENSE_LAM,
     WORKERS,
     fit_cache_path,
-    lam_key,
     load_lambda_cache,
     load_or_fit,
     n_sample_for,
+    resolve_lam,
     sample_idx,
 )
 from ccbm.experiments import (
@@ -221,15 +220,9 @@ def _chunk(W, b, groups, box, C_chunk, y_chunk, instances):
 def run_cell(regime, key, display, repr_name, penalty, lam_cache, n, workers):
     C_tr, y_tr, C_te, groups, box = load_cell(regime, key, repr_name)
     tag = f"{regime}/{key}/{repr_name}/{penalty}"
-    if penalty == "dense":
-        lam = DENSE_LAM
-    else:
-        entry = lam_cache.get(lam_key(regime, key, repr_name, penalty))
-        if entry is None:
-            print(f"[{tag}] no lambda in results/cdf_lambdas.json -- run "
-                  f"calibrate_cdf_lambdas.py; skipping", flush=True)
-            return [], []
-        lam = entry["lam"]
+    lam = resolve_lam(lam_cache, regime, key, repr_name, penalty, tag)
+    if lam is None:
+        return [], []
     W, b = load_or_fit(penalty, C_tr, y_tr, lam,
                        fit_cache_path(regime, key, repr_name, penalty))
     y_hat = np.argmax(C_te @ W.T + b, axis=1)

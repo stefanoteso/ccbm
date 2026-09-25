@@ -34,7 +34,6 @@ from __future__ import annotations
 import os
 import sys
 
-_WORKERS = int(os.environ.get("WORKERS", "10"))
 for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
 
@@ -45,9 +44,9 @@ import numpy as np
 from sklearn.metrics import f1_score
 
 from ccbm.cdf import (
-    CALIBRATED_PENALTIES,
     DENSE_LAM,
     MAX_ITER,
+    WORKERS,
     MULTINOMIAL_FITTERS,
     PENALTIES,
     footprint,
@@ -150,7 +149,7 @@ def calibrate_cell(penalty, C_tr, y_tr, C_sel, y_sel, dense_f1, dense_micro, tag
     grid = _dense_log_grid(lo, hi, _GRID_N)
     print(f"  [{tag}/{penalty}] bracket [{lo:.3g}, {hi:.3g}], {len(grid)} candidates...",
           flush=True)
-    with ProcessPoolExecutor(max_workers=min(_WORKERS, len(grid)),
+    with ProcessPoolExecutor(max_workers=min(WORKERS, len(grid)),
                              initializer=init_single_threaded_worker) as ex:
         rows = list(ex.map(_eval, *zip(*[(penalty, C_tr, y_tr, C_sel, y_sel, g) for g in grid])))
 
@@ -276,7 +275,7 @@ def run_vlm(cache: dict) -> None:
         d_macro, d_micro, d_fp = dense_reference(C_tr, y_tr, C_sel, y_sel)
         print(f"  k={C_te.shape[1]} dense macro-F1={d_macro:.4f} micro-F1={d_micro:.4f} "
               f"footprint={d_fp} (selection split n={len(y_sel)})", flush=True)
-        for penalty in CALIBRATED_PENALTIES:
+        for penalty in MULTINOMIAL_FITTERS:
             r = calibrate_cell(penalty, C_tr, y_tr, C_sel, y_sel, d_macro, d_micro,
                                f"vlm/{vocab}")
             if r:

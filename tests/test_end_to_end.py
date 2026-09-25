@@ -4,10 +4,9 @@ to catch integration bugs without needing torch/CLIP/CUB."""
 
 import numpy as np
 
-from ccbm.certify import min_universal_caxp
 from ccbm.heuristics import topk_activation, topk_product, topk_weight
 from ccbm.model import fit_concept_probe, fit_inference_layer
-from ccbm.oracle import grow_shrink, oracle
+from ccbm.oracle import grow_shrink, min_universal_caxp, oracle
 
 
 def _toy_model(n=300, d=6, k=8, m=5, seed=0):
@@ -30,7 +29,7 @@ def _toy_model(n=300, d=6, k=8, m=5, seed=0):
 
     split = n * 3 // 4
     probe = fit_concept_probe(Z[:split], C[:split], groups=groups)
-    W, b = fit_inference_layer(probe.logits(Z[:split]), y[:split], sparse=False)
+    W, b = fit_inference_layer(probe.logits(Z[:split]), y[:split])
     C_te = probe.logits(Z[split:])
     return W, b, groups, C_te, np.argmax(C_te @ W.T + b, axis=1)
 
@@ -75,7 +74,7 @@ def test_q2_style_pipeline_produces_valid_weak_caxps():
 
 def test_group_aware_universal_is_no_larger_than_group_unaware():
     """grow_shrink(l=-inf, u=+inf, groups=...) is a group-aware universal
-    endpoint, unlike the group-UNAWARE closed-form ccbm.certify.min_universal_caxp
+    endpoint, unlike the group-UNAWARE closed-form ccbm.oracle.min_universal_caxp
     (see that function's docstring). A group-aware adversary is more
     constrained (one-hot simplex, not fully independent free concepts), so the
     group-aware universal CAXp should never need MORE concepts than the
