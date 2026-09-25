@@ -178,13 +178,14 @@ def run_backbone(cache: dict) -> None:
         prob_probe, raw_probe = q2.load_probes(ds, Z_tr, C_gt_tr)
         # Same three representations the plot script builds, on train and on
         # validation -- via q2.repr_matrices so the definitions cannot drift.
-        # Lambda is selected on validation, never on test: the test split is
-        # the one the CDFs are computed over, so selecting there would fit
-        # lambda to test noise and bias every F1 this cell reports. It is not
-        # loaded here at all, and a dataset with no validation split raises
-        # below rather than quietly falling back to something else.
+        # Lambda is selected on validation, never on test: test is the split
+        # the CDFs are computed over, so selecting there would fit lambda to
+        # test noise and bias every F1 this cell reports. Test is not loaded
+        # here at all. Every dataset has a validation split -- native for
+        # CelebA, Derm7pt and WBCAtt, carved from train by ensure_val_split
+        # for CUB -- and one that somehow arrived without raises right here.
         M_tr = q2.repr_matrices(prob_probe, raw_probe, Z_tr)
-        M_va = q2.repr_matrices(prob_probe, raw_probe, Z_va) if va.any() else {}
+        M_va = q2.repr_matrices(prob_probe, raw_probe, Z_va)
 
         for repr_name, C_tr in M_tr.items():
             C_sel, y_sel = M_va[repr_name], y_va
