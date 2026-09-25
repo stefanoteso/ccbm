@@ -58,6 +58,7 @@ from ccbm.cdf import (
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
 from ccbm.model import label_f1
+from ccbm.parallel import init_single_threaded_worker
 from ccbm.selective import fit_selective_layer, gate
 
 import kstar_cdf as q2
@@ -149,7 +150,8 @@ def calibrate_cell(penalty, C_tr, y_tr, C_sel, y_sel, dense_f1, dense_micro, tag
     grid = _dense_log_grid(lo, hi, _GRID_N)
     print(f"  [{tag}/{penalty}] bracket [{lo:.3g}, {hi:.3g}], {len(grid)} candidates...",
           flush=True)
-    with ProcessPoolExecutor(max_workers=min(_WORKERS, len(grid))) as ex:
+    with ProcessPoolExecutor(max_workers=min(_WORKERS, len(grid)),
+                             initializer=init_single_threaded_worker) as ex:
         rows = list(ex.map(_eval, *zip(*[(penalty, C_tr, y_tr, C_sel, y_sel, g) for g in grid])))
 
     floor = _F1_BUDGET * dense_f1
