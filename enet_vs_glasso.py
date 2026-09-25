@@ -31,10 +31,9 @@ import os
 import sys
 from pathlib import Path
 
-# Single-threaded BLAS, as in every other script here. Not for parallelism:
-# the dense fit on unbounded logits does not converge within max_iter, and a
-# multi-threaded reduction reorders its float summations enough to move the
-# reported F1 in the 4th decimal depending on core count.
+# Single-threaded BLAS, as in every other script here: a multi-threaded
+# reduction reorders float summations, so a fit that stops on max_iter rather
+# than on tol lands somewhere slightly different depending on core count.
 for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
 

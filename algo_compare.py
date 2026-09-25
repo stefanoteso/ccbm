@@ -28,7 +28,7 @@ LaBo is excluded by default: ~10k concepts puts the shrink-only baseline at
 
 Usage:
     uv run python algo_compare.py [--regime linear|backbone|vlm ...]
-                                  [--penalty dense|lasso|glasso|enet ...]
+                                  [--penalty dense|enet|glasso ...]
                                   [--cell KEY ...] [-n 100] [--refit]
     WORKERS=64 uv run python algo_compare.py
 """

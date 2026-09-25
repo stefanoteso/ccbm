@@ -1,9 +1,12 @@
-"""Shared machinery for the two accuracy tables (prob_vs_logit.py,
-enet_vs_glasso.py): concept-F1 evaluation and per-dataset CSV resumption.
+"""Shared machinery for the result tables: concept-F1 evaluation, per-dataset
+CSV resumption, and the CSV/LaTeX writers.
 
-Both tables report MICRO-averaged F1 against the same ground-truth concept
-labels, and both are resumable per dataset, so keeping one copy is what stops
-them reporting the same quantity two subtly different ways.
+The two accuracy tables (prob_vs_logit.py, enet_vs_glasso.py) use all of it;
+the two aggregation-only tables (explanation_sizes.py, algo_tables.py) use the
+writers. Both accuracy tables report MICRO-averaged F1 against the same
+ground-truth concept labels, and both are resumable per dataset, so keeping
+one copy is what stops them reporting the same quantity two subtly different
+ways.
 """
 
 from __future__ import annotations
@@ -80,8 +83,8 @@ def build_rows(csv_path: Path, all_keys, requested, refit, run_dataset, skip=Non
 
 def write_csv(path: Path, fields: list[str], rows: list[dict]) -> None:
     """Rows reloaded from an existing CSV carry their numbers as strings; cast
-    every non-identifying field back before writing, so the .tex writer's
-    format specs work on old and new rows alike."""
+    the F1 fields back to float before writing, so the .tex writer's format
+    specs work on old and new rows alike."""
     for r in rows:
         for key in fields:
             if key.endswith("_f1"):

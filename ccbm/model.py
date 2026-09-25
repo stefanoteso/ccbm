@@ -118,8 +118,7 @@ def fit_concept_probe(
             # every training example picked the same group member: a plain
             # constant classifier (still fit, to keep the predict_proba
             # interface uniform) -- LogisticRegression needs >=2 classes, so
-            # fall back to None (handled as "always active" is wrong here;
-            # instead treat as a one-class probe returning 1.0 on that class).
+            # stand in a one-class probe that always names that class.
             clf = _ConstantGroupClassifier(int(np.unique(local_target)[0]))
         else:
             clf = LogisticRegression(max_iter=max_iter)
