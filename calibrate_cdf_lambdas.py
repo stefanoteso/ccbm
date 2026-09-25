@@ -1,28 +1,10 @@
-"""Pick the sparsity lambdas used by the Q1/Q2/Q3 CDF plots, and cache them in
-results/cdf_lambdas.json.
+"""Pick the sparsity lambdas and cache them in results/cdf_lambdas.json.
 
-The rule:
-
-    minimize   footprint(W)
-    subject to label_f1 >= 0.90 * dense_label_f1
-
-`label_f1` is MACRO F1, on the VALIDATION split -- never test, which is what
-the CDFs report over, or selection would be optimistically biased. Falls back
-to test (loudly logged) only if a cell has no val instances at all.
-
-Convergence is reported but NOT part of the constraint -- it is cosmetic
-here (tracks "tol not met yet", not "model is wrong"); ties break toward the
-converged candidate, then higher F1, but a non-converged fit is never
-rejected.
-
-Each cell is calibrated independently, so representations end up at
-DIFFERENT footprints -- this is "each at its own sparsest deployable point",
-not equal sparsity. The achieved footprint is recorded per cell in the cache.
+Each (model, dataset) combo is calibrated independently, so representations end
+up at DIFFERENT footprints, recorded per cell in the cache.
 
 Selective CBM needs TWO lambdas (lam_w, lam_pi), calibrated on a small joint
-grid. lam_w/lam_pi are NOT the paper's published values -- those were tuned
-against cosine similarities in [-1,1] and lam_pi is scale-dependent, so they
-don't transfer to our logits.
+grid. lam_w/lam_pi are NOT the paper's published values.
 
 Usage:
     uv run python calibrate_cdf_lambdas.py [regime ...]   # linear|backbone|vlm
@@ -60,8 +42,8 @@ from ccbm.model import label_f1
 from ccbm.parallel import init_single_threaded_worker
 from ccbm.selective import fit_selective_layer, gate
 
-import kstar_cdf as q2
 import kstar_cdf_linear as q1
+import kstar_cdf as q2
 import kstar_cdf_vlm as q3
 
 _F1_BUDGET = 0.90
@@ -197,7 +179,6 @@ def calibrate_selective(C_tr, y_tr, C_sel, y_sel, dense_f1, dense_micro, tag) ->
     return best
 
 
-# --- per-regime drivers -------------------------------------------------------
 def run_linear(cache: dict) -> None:
     for key, ds in q1._DATASETS.items():
         print(f"=== linear/{key} ===", flush=True)

@@ -1,10 +1,7 @@
-"""Compute VLM-CBM-style zero-shot concept scores: CLIP cosine similarity
-between an image embedding and each concept phrase's text embedding, over a
-large ungrouped vocabulary (Q3). Reuses embed.py's already-extracted image
-features; only the text side is new.
+"""Compute VLM-CBM-style zero-shot concept scores.
 
-Vocabularies: datasets/concept_vocabularies/{lfcbm,vlgcbm,labo}_cub_filtered.txt,
-recovered from the original releases.
+Via cosine similarity between an image embedding and each concept phrase's text
+embedding.  Uses embed.py-produced features.
 
 Usage:
     uv run --extra features --extra cpu python score_concepts.py \\
@@ -85,10 +82,9 @@ def main() -> None:
     if args.clip_cutoff is not None:
         # TRAIN split only: this filter picks which concepts enter the
         # bottleneck at all, so ranking it over test images would leak test
-        # information into that architectural choice -- the same reason
-        # load_cub's concept majority-vote is train-only. is_train excludes
-        # both val (partition 1) and test (partition 2); CUB itself has no
-        # native val split, so this is just train.
+        # information into that architectural choice. is_train excludes
+        # both val (partition 1) and test (partition 2)
+        # CUB itself has no native val split, so this is just train.
         is_train = feat["split"] == 0
         top5 = np.sort(scores[is_train], axis=0)[-5:].mean(axis=0)  # (K,)
         keep = top5 > args.clip_cutoff
