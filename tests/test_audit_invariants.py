@@ -30,7 +30,6 @@ def _load(key):
         pytest.skip(f"{key} data not present")
 
 
-# --- splits ------------------------------------------------------------------
 @pytest.mark.parametrize("key", _DATASETS)
 def test_every_dataset_has_a_val_split(key):
     """Lambda is selected on validation; a dataset silently lacking one would
@@ -103,7 +102,6 @@ def test_features_npz_split_agrees_with_the_loader():
         assert np.array_equal(feat["split"], d.split), f"{key}: npz split != loader split"
 
 
-# --- penalties ---------------------------------------------------------------
 def test_elastic_net_prox_reduces_to_lasso_at_alpha_one():
     rng = np.random.default_rng(0)
     W = rng.normal(0, 1, (4, 9))
@@ -158,7 +156,6 @@ def test_dense_penalty_is_not_sparsifying():
     assert footprint(W) == k
 
 
-# --- lambda cache keys -------------------------------------------------------
 def test_lambda_cache_keys_cannot_collide_across_regimes():
     """~60 cells share one JSON file; a collision would make one regime read
     another's lambda."""
@@ -191,7 +188,6 @@ def test_plot_scripts_read_the_keys_the_calibrator_writes():
     assert cal.lam_key is lam_key
 
 
-# --- certification geometry --------------------------------------------------
 def test_every_repr_places_the_explained_instance_inside_its_own_box():
     """A fixed coordinate outside C* would be incoherent: the oracle would be
     certifying against a set the observed instance does not belong to."""
@@ -224,7 +220,6 @@ def test_relu_and_prob_boxes_are_bounded_below_logit_is_not():
     assert len(geom["prob"][0]) > 0  # CUB really does have groups
 
 
-# --- worker thread pinning ---------------------------------------------------
 def _worker_thread_counts(_):
     import threadpoolctl
 
@@ -252,7 +247,6 @@ def test_pool_workers_are_pinned_to_a_single_thread(monkeypatch):
         assert set(per_worker) == {1}, f"worker not single-threaded: {per_worker}"
 
 
-# --- per-cell sample size ----------------------------------------------------
 def test_n_sample_override_applies_only_to_the_cells_that_declare_it():
     """LaBo runs at a reduced sample size; every other cell must be
     unaffected, and the override must be reachable from every consumer so

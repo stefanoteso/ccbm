@@ -97,7 +97,6 @@ _HEURISTICS = {
 }
 
 
-# --- cells --------------------------------------------------------------------
 def cells(regimes, penalties, only_keys) -> list[tuple[str, str, str, str, str]]:
     """(regime, key, display, repr, penalty) for every requested cell, in the
     drivers' own order. `only_keys` overrides the default skip list."""
@@ -145,7 +144,6 @@ def load_cell(regime: str, key: str, repr_name: str):
     return C_tr, y_tr, C_te, [], (np.full(k, -1.0), np.full(k, 1.0))
 
 
-# --- per-instance measurement -------------------------------------------------
 def _timed(fn):
     """(result, seconds, oracle calls) for one algorithm run."""
     reset_oracle_calls()
@@ -248,7 +246,6 @@ def run_cell(regime, key, display, repr_name, penalty, lam_cache, n, workers):
     return heur_rows, gs_rows
 
 
-# --- csv ----------------------------------------------------------------------
 def _load(path: Path) -> list[dict]:
     if not path.exists():
         return []

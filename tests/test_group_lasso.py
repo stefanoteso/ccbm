@@ -220,7 +220,6 @@ def test_lasso_matches_sklearn_saga():
         assert obj_fista == pytest.approx(obj_sklearn, abs=1e-3)
 
 
-# --- Lipschitz bound (_spectral_norm_sq) -------------------------------------
 def test_spectral_norm_sq_matches_the_full_eigendecomposition():
     """Must agree with the dense eigvalsh it replaced: L sets FISTA's step
     size, and a too-small L breaks the convergence guarantee."""

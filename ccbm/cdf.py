@@ -83,7 +83,6 @@ SERIES = [
 FIGSIZE = (3.1, 2.2)
 FONT_AXIS, FONT_TICK, FONT_LEGEND = 11, 9.5, 7.8
 
-# --- penalties ---------------------------------------------------------------
 # Single source of truth for the sparse penalties. calibrate_cdf_lambdas.py
 # reads this directly (it needs .converged) so it can't drift from PENALTIES.
 MULTINOMIAL_FITTERS: dict[str, callable] = {
@@ -128,12 +127,10 @@ def save_kstar(path: Path, idx: np.ndarray, kstars: dict) -> None:
     print(f"  wrote {path}", flush=True)
 
 
-# --- lambda cache ------------------------------------------------------------
 def lam_key(regime: str, dataset: str, repr_name: str, penalty: str) -> str:
     return f"{regime}/{dataset}/{repr_name}/{penalty}"
 
 
-# --- fitted-model cache -------------------------------------------------------
 def resolve_lam(cache: dict, regime: str, key: str, repr_name: str, penalty: str,
                 tag: str) -> float | None:
     """This cell's sparsity strength, or None if it has none and must be
@@ -193,7 +190,6 @@ def save_lambda_cache(cache: dict[str, dict], path: Path = LAMBDA_CACHE) -> None
         json.dump(cache, f, indent=2, sort_keys=True)
 
 
-# --- k* / grow-shrink --------------------------------------------------------
 def _process_chunk(W, b, groups, box, C_chunk, y_chunk):
     out = []
     for c, y in zip(C_chunk, y_chunk):
