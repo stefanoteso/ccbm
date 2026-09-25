@@ -226,15 +226,11 @@ echo "### Phase 6: CDF lambda calibration -> results/cdf_lambdas.json ###"
 if [ -z "$REFIT" ] && [ -f "results/cdf_lambdas.json" ]; then
     echo "  results/cdf_lambdas.json already present, skipping (delete it or set REFIT to redo)"
 else
-    WORKERS="$WORKERS" $TASKSET uv run python calibrate_cdf_lambdas.py linear backbone vlm
+    WORKERS="$WORKERS" $TASKSET uv run python calibrate_cdf_lambdas.py backbone vlm
 fi
 
 
-echo "### Phase 7 (Q1): ground-truth k*-CDF plots -> plots/kstar_cdf_linear_*.pdf ###"
-WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf_linear.py $REFIT
-
-
-echo "### Phase 8 (Q2): real-backbone k*-CDF plots -> plots/kstar_cdf_*.pdf ###"
+echo "### Phase 7: real-backbone k*-CDF plots -> plots/kstar_cdf_*.pdf ###"
 run_kstar_cdf() {
     local dataset="$1"
     if ! has_features "$dataset"; then
@@ -249,12 +245,12 @@ run_kstar_cdf derm7pt
 run_kstar_cdf wbcatt
 
 
-echo "### Phase 9 (Q3): VLM-CBM k*-CDF plots -> plots/kstar_cdf_vlm_*.pdf ###"
+echo "### Phase 8: VLM-CBM k*-CDF plots -> plots/kstar_cdf_vlm_*.pdf ###"
 WORKERS="$WORKERS" $TASKSET uv run python kstar_cdf_vlm.py \
     lfcbm_cub_filtered vlgcbm_cub_filtered labo_cub_filtered $REFIT
 
 
-echo "### Phase 10: prob-vs-logit accuracy -> results/prob_vs_logit.csv ###"
+echo "### Phase 9: prob-vs-logit accuracy -> results/prob_vs_logit.csv ###"
 run_prob_vs_logit() {
     local dataset="$1"
     if ! has_features "$dataset"; then
@@ -269,25 +265,25 @@ run_prob_vs_logit derm7pt
 run_prob_vs_logit wbcatt
 
 
-echo "### Phase 11: enet-vs-glasso accuracy -> results/enet_vs_glasso.csv ###"
+echo "### Phase 10: enet-vs-glasso accuracy -> results/enet_vs_glasso.csv ###"
 $TASKSET uv run python enet_vs_glasso.py $REFIT
 
 
-echo "### Phase 12: algorithm comparison -> results/algo_{heuristics,growshrink}.csv ###"
+echo "### Phase 11: algorithm comparison -> results/algo_{heuristics,growshrink}.csv ###"
 WORKERS="$WORKERS" $TASKSET uv run python algo_compare.py --workers "$WORKERS" $REFIT
 
 
-echo "### Phase 13: explanation-size table -> results/explanation_sizes.{csv,tex} ###"
+echo "### Phase 12: explanation-size table -> results/explanation_sizes.{csv,tex} ###"
 uv run python explanation_sizes.py
 
 
-echo "### Phase 14: algorithm tables -> results/algo_tables.tex ###"
+echo "### Phase 13: algorithm tables -> results/algo_tables.tex ###"
 uv run python algo_tables.py
 
 
 echo "### DONE. Outputs:"
 echo "  Dataset statistics      -> printed above (Phase 3)"
-echo "  FCC plots (Q1/Q2/Q3)    -> plots/kstar_cdf*.pdf"
+echo "  FCC plots               -> plots/kstar_cdf*.pdf"
 echo "  Accuracy tables         -> results/{prob_vs_logit,enet_vs_glasso}.{csv,tex}"
 echo "  Explanation-size table  -> results/explanation_sizes.{csv,tex}"
 echo "  Appendix algo tables    -> results/algo_tables.tex"

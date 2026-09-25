@@ -1,7 +1,7 @@
-"""Shared machinery for the k*/grow-shrink CDF plots (Q1 kstar_cdf_linear.py,
-Q2 kstar_cdf.py, Q3 kstar_cdf_vlm.py).
+"""Shared machinery for the k*/grow-shrink CDF plots (kstar_cdf.py for the
+CLIP-backbone regime, kstar_cdf_vlm.py for the VLM vocabularies).
 
-The k*/grow-shrink driver and the penalty registry live here so the three
+The k*/grow-shrink driver and the penalty registry live here so the two
 regimes stay comparable -- letting them drift would silently invalidate
 cross-regime comparisons.
 

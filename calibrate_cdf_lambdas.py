@@ -7,7 +7,7 @@ Selective CBM needs TWO lambdas (lam_w, lam_pi), calibrated on a small joint
 grid. lam_w/lam_pi are NOT the paper's published values.
 
 Usage:
-    uv run python calibrate_cdf_lambdas.py [regime ...]   # linear|backbone|vlm
+    uv run python calibrate_cdf_lambdas.py [regime ...]   # backbone|vlm
     WORKERS=64 uv run python calibrate_cdf_lambdas.py backbone
 """
 
@@ -42,7 +42,6 @@ from ccbm.model import label_f1
 from ccbm.parallel import init_single_threaded_worker
 from ccbm.selective import fit_selective_layer, gate
 
-import kstar_cdf_linear as q1
 import kstar_cdf as q2
 import kstar_cdf_vlm as q3
 
@@ -179,27 +178,6 @@ def calibrate_selective(C_tr, y_tr, C_sel, y_sel, dense_f1, dense_micro, tag) ->
     return best
 
 
-def run_linear(cache: dict) -> None:
-    for key, ds in q1._DATASETS.items():
-        print(f"=== linear/{key} ===", flush=True)
-        try:
-            C_tr, y_tr, C_va, y_va, C_te, y_te, _groups = q1.load_split(key)
-        except (FileNotFoundError, NotADirectoryError) as e:
-            print(f"  (skipping {key} -- {e})", flush=True)
-            continue
-        C_sel, y_sel = _selection_split(C_va, y_va, C_te, y_te, f"linear/{key}")
-        d_macro, d_micro, d_fp = dense_reference(C_tr, y_tr, C_sel, y_sel)
-        print(f"  dense macro-F1={d_macro:.4f} micro-F1={d_micro:.4f} footprint={d_fp} "
-              f"(selection split n={len(y_sel)})", flush=True)
-        for penalty in ds.penalties:
-            if penalty == "dense":
-                continue
-            r = calibrate_cell(penalty, C_tr, y_tr, C_sel, y_sel, d_macro, d_micro,
-                               f"linear/{key}")
-            if r:
-                cache[lam_key(q1.REGIME, key, q1.REPR, penalty)] = r
-
-
 def run_backbone(cache: dict) -> None:
     for key, ds in q2._DATASETS.items():
         print(f"=== backbone/{key} ===", flush=True)
@@ -264,18 +242,16 @@ def run_vlm(cache: dict) -> None:
 
 
 def main() -> None:
-    requested = sys.argv[1:] or ["linear", "backbone", "vlm"]
+    requested = sys.argv[1:] or ["backbone", "vlm"]
     cache = load_lambda_cache()  # extend, never clobber other regimes' entries
     before = len(cache)
     for regime in requested:
-        if regime == "linear":
-            run_linear(cache)
-        elif regime == "backbone":
+        if regime == "backbone":
             run_backbone(cache)
         elif regime == "vlm":
             run_vlm(cache)
         else:
-            raise SystemExit(f"unknown regime {regime!r}; choices: linear, backbone, vlm")
+            raise SystemExit(f"unknown regime {regime!r}; choices: backbone, vlm")
         save_lambda_cache(cache)  # checkpoint after each regime
 
     print(f"\n=== results/cdf_lambdas.json: {len(cache)} cells "

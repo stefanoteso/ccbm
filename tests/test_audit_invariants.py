@@ -91,8 +91,8 @@ def test_ensure_val_split_keeps_every_class_in_train():
 
 def test_features_npz_split_agrees_with_the_loader():
     """The split reaches consumers by two routes -- ccbm.data's loaders and the
-    cached feature .npz that embed.py wrote. They must agree, or the backbone
-    regime would train/select on a different split than Q1 does."""
+    cached feature .npz that embed.py wrote. They must agree, or a cell would
+    train on one split and select its lambda on another."""
     from ccbm.features import feature_path, load_features
 
     for key in _DATASETS:
@@ -164,13 +164,9 @@ def test_lambda_cache_keys_cannot_collide_across_regimes():
     """~60 cells share one JSON file; a collision would make one regime read
     another's lambda."""
     import kstar_cdf as q2
-    import kstar_cdf_linear as q1
     import kstar_cdf_vlm as q3
 
     keys = []
-    for key, ds in q1._DATASETS.items():
-        for p in ds.penalties:
-            keys.append(lam_key(q1.REGIME, key, q1.REPR, p))
     for key, ds in q2._DATASETS.items():
         for r in ("prob", "logit", "relu", "selective"):
             for p in ds.penalties:
@@ -179,7 +175,7 @@ def test_lambda_cache_keys_cannot_collide_across_regimes():
         for p in q3.PENALTY_LIST:
             keys.append(lam_key(q3.REGIME, vocab, q3.REPR, p))
     assert len(keys) == len(set(keys)), "duplicate lambda-cache key"
-    assert q1.REGIME != q2.REGIME != q3.REGIME
+    assert q2.REGIME != q3.REGIME
 
 
 def test_plot_scripts_read_the_keys_the_calibrator_writes():
@@ -187,11 +183,9 @@ def test_plot_scripts_read_the_keys_the_calibrator_writes():
     every affected cell (the missing-lambda path just prints and continues)."""
     import calibrate_cdf_lambdas as cal
     import kstar_cdf as q2
-    import kstar_cdf_linear as q1
     import kstar_cdf_vlm as q3
 
-    # all four modules must agree on the regime/repr tokens
-    assert (q1.REGIME, q1.REPR) == ("linear", "gt")
+    # all three modules must agree on the regime/repr tokens
     assert q2.REGIME == "backbone"
     assert (q3.REGIME, q3.REPR) == ("vlm", "sim")
     # and the calibrator must build keys through the same helper

@@ -26,11 +26,9 @@ import numpy as np
 
 from ccbm.cdf import KSTAR_DIR, OUT_DIR, SERIES, fit_cache_path, plot_cdf
 
-# dump stem -> the plot filename the paper includes. The three drivers build
-# these names themselves; only the backbone regime keeps its repr in the path.
+# dump stem -> the plot filename the paper includes. Both drivers build these
+# names themselves; only the backbone regime keeps its repr in the path.
 def _plot_name(regime: str, key: str, repr_name: str, penalty: str) -> str:
-    if regime == "linear":
-        return f"kstar_cdf_linear_{key}_{penalty}.pdf"
     if regime == "vlm":
         return f"kstar_cdf_vlm_{key}_{penalty}.pdf"
     return f"kstar_cdf_{key}_{repr_name}_{penalty}.pdf"

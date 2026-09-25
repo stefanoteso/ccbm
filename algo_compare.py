@@ -27,7 +27,7 @@ LaBo is excluded by default: ~10k concepts puts the shrink-only baseline at
 ~10k oracle calls per instance. Pass it explicitly to include it.
 
 Usage:
-    uv run python algo_compare.py [--regime linear|backbone|vlm ...]
+    uv run python algo_compare.py [--regime backbone|vlm ...]
                                   [--penalty dense|enet|glasso ...]
                                   [--cell KEY ...] [-n 100] [--refit]
     WORKERS=64 uv run python algo_compare.py
@@ -71,7 +71,6 @@ from ccbm.oracle import grow_shrink, oracle, oracle_calls, reset_oracle_calls, s
 from ccbm.parallel import init_single_threaded_worker
 
 import kstar_cdf as q2
-import kstar_cdf_linear as q1
 import kstar_cdf_vlm as q3
 
 _HEUR_PATH = Path("results/algo_heuristics.csv")
@@ -84,7 +83,7 @@ _HEUR_FIELDS = _CELL_FIELDS + ["algo", "k", "runtime_s", "n_oracle_calls", "subs
 _GS_FIELDS = _CELL_FIELDS + ["variant", "size", "runtime_s", "n_oracle_calls"]
 
 _N_INSTANCES = 100
-_REGIMES = ("linear", "backbone", "vlm")
+_REGIMES = ("backbone", "vlm")
 _PENALTIES = ("dense", "glasso")
 # ~10k concepts: the shrink-only baseline alone would be ~10k oracle calls
 # per instance. Opt in by naming it on the command line.
@@ -103,9 +102,7 @@ def cells(regimes, penalties, only_keys) -> list[tuple[str, str, str, str, str]]
     drivers' own order. `only_keys` overrides the default skip list."""
     out = []
     for regime in regimes:
-        if regime == "linear":
-            specs = [(k, ds.display, q1.REPR, ds.penalties) for k, ds in q1._DATASETS.items()]
-        elif regime == "backbone":
+        if regime == "backbone":
             specs = [(k, ds.display, "prob", ds.penalties) for k, ds in q2._DATASETS.items()]
         else:
             # name the dataset alongside the vocabulary, so the label stays
@@ -129,9 +126,6 @@ def cells(regimes, penalties, only_keys) -> list[tuple[str, str, str, str, str]]
 def load_cell(regime: str, key: str, repr_name: str):
     """(C_tr, y_tr, C_te, groups, box) for one cell, built by the SAME loaders
     the CDF drivers use. Cached so the penalties of one cell share a load."""
-    if regime == "linear":
-        C_tr, y_tr, _C_va, _y_va, C_te, _y_te, groups = q1.load_split(key)
-        return C_tr, y_tr, C_te, groups, None
     if regime == "backbone":
         ds = q2._DATASETS[key]
         feat = load_features(feature_path(ds.key))
