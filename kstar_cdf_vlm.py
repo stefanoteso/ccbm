@@ -1,5 +1,5 @@
 """Q3: k*/grow-shrink CDF plots for VLM-CBMs (LaBo / LF-CBM / VLG-CBM
-vocabularies, on CUB and -- LF-CBM/LaBo only -- CIFAR-100).
+vocabularies, on CUB).
 
 No representation axis: activations are the raw zero-shot CLIP cosine
 similarities, so the only axis is the sparsification strategy.
@@ -38,20 +38,15 @@ REPR = "sim"  # raw CLIP cosine similarities, left on the hypersphere
 PENALTY_LIST = ("dense", "enet", "glasso")
 
 # vocab key -> (display name, dataset key). Cheapest first: LF-CBM's ~900
-# concepts before LaBo's ~5-10k. VLG-CBM has no CIFAR-100 entry: on that
-# dataset its released vocabulary is byte-identical to LF-CBM's, and this
-# codebase only implements LF-CBM's CLIP-cosine-similarity activation (not
-# VLG-CBM's actual Grounding-DINO-supervised one), so the two cells would be
-# indistinguishable -- see the paper's experimental setup discussion.
+# concepts before LaBo's ~10k, which is far more expensive than the others --
+# see ccbm.cdf.N_SAMPLE_OVERRIDES.
 VOCABS = {
     "lfcbm_cub_filtered": ("LF-CBM", "cub"),
     "vlgcbm_cub_filtered": ("VLG-CBM", "cub"),
-    "lfcbm_cifar100_filtered": ("LF-CBM", "cifar100"),
     "labo_cub_filtered": ("LaBo", "cub"),
-    "labo_cifar100_filtered": ("LaBo", "cifar100"),
 }
 
-_DATASET_TITLES = {"cub": "CUB", "cifar100": "CIFAR-100"}
+_DATASET_TITLES = {"cub": "CUB"}
 
 
 def scores_path(vocab: str, dataset: str = "cub") -> Path:

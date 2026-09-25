@@ -222,18 +222,6 @@ score_concepts vlgcbm_cub_filtered.txt 0.25 # we use the same here
 score_concepts labo_cub_filtered.txt # no thresholding, the vocab is prefiltered
 
 
-# A glob into an array, not `ls | wc -l`: under `set -euo pipefail` an ls that
-# matches nothing exits nonzero and silently kills the whole run.
-shopt -s nullglob
-stale_cifar=(features/cifar100_*_scores.npz)
-shopt -u nullglob
-if [ "${#stale_cifar[@]}" -gt 0 ]; then
-    echo "### WARNING: ${#stale_cifar[@]} CIFAR-100 score file(s) present under features/."
-    echo "###   CIFAR-100 is excluded from the paper, but Phases 6 and 12 will still"
-    echo "###   process these cells. Remove features/cifar100_*_scores.npz to skip them."
-fi
-
-
 echo "### Phase 6: CDF lambda calibration -> results/cdf_lambdas.json ###"
 if [ -z "$REFIT" ] && [ -f "results/cdf_lambdas.json" ]; then
     echo "  results/cdf_lambdas.json already present, skipping (delete it or set REFIT to redo)"

@@ -112,9 +112,7 @@ def consolidate_chunks(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    # cifar100 is image-based but concept-free -- feeds only Q3, not
-    # BACKBONE_DATASETS' GT-concept regime -- so it's allowed here directly.
-    parser.add_argument("--dataset", choices=(*BACKBONE_DATASETS, "cifar100"), required=True)
+    parser.add_argument("--dataset", choices=BACKBONE_DATASETS, required=True)
     parser.add_argument("--model", choices=list(_OPEN_CLIP_MODELS), required=True)
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--batch-size", type=int, default=256)

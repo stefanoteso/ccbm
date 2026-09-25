@@ -54,8 +54,7 @@ _CSV_FIELDS = ["dataset", "penalty", "concept_f1", "label_f1"]
 _PENALTIES = ("dense", "enet", "glasso")
 _SKIP = {"celeba": "no attribute groups for glasso to exploit"}
 
-# The VLM half of the table: the three CUB vocabularies, in the paper's order.
-# CIFAR-100 vocabularies are excluded -- the table is CUB-only.
+# The VLM half of the table: the three vocabularies, in the paper's order.
 _VLM_KEYS = ("lfcbm_cub_filtered", "vlgcbm_cub_filtered", "labo_cub_filtered")
 _DISPLAY = {k: ds.display for k, ds in _DATASETS.items()}
 _DISPLAY.update({k: VOCABS[k][0] for k in _VLM_KEYS})

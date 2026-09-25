@@ -77,9 +77,8 @@ import kstar_cdf_vlm as q3
 _HEUR_PATH = Path("results/algo_heuristics.csv")
 _GS_PATH = Path("results/algo_growshrink.csv")
 # "cell" is the driver's own key and is what identifies a cell for resumption;
-# "dataset" is the human-readable label to group and report by. They are
-# distinct because two VLM vocabularies can share a display name (LF-CBM ships
-# one for CUB and one for CIFAR-100).
+# "dataset" is the human-readable label to group and report by. Keeping both
+# means a display name can change without breaking resumption.
 _CELL_FIELDS = ["dataset", "cell", "regime", "repr", "penalty", "k_total", "instance"]
 _HEUR_FIELDS = _CELL_FIELDS + ["algo", "k", "runtime_s", "n_oracle_calls", "subset_minimal"]
 _GS_FIELDS = _CELL_FIELDS + ["variant", "size", "runtime_s", "n_oracle_calls"]
@@ -89,7 +88,7 @@ _REGIMES = ("linear", "backbone", "vlm")
 _PENALTIES = ("dense", "glasso")
 # ~10k concepts: the shrink-only baseline alone would be ~10k oracle calls
 # per instance. Opt in by naming it on the command line.
-_SKIP_CELLS = {"labo_cub_filtered", "labo_cifar100_filtered"}
+_SKIP_CELLS = {"labo_cub_filtered"}
 
 _HEURISTICS = {
     "act": lambda c, w_y: (lambda k: topk_activation(c, k)),
@@ -109,8 +108,8 @@ def cells(regimes, penalties, only_keys) -> list[tuple[str, str, str, str, str]]
         elif regime == "backbone":
             specs = [(k, ds.display, "prob", ds.penalties) for k, ds in q2._DATASETS.items()]
         else:
-            # a vocabulary's display name alone is ambiguous (LF-CBM ships one
-            # for CUB and one for CIFAR-100), so name the dataset alongside it.
+            # name the dataset alongside the vocabulary, so the label stays
+            # self-contained next to the other two regimes' dataset names.
             specs = [
                 (v, f"{d} / {q3._DATASET_TITLES[ds]}", q3.REPR, q3.PENALTY_LIST)
                 for v, (d, ds) in q3.VOCABS.items()
