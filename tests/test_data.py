@@ -7,10 +7,10 @@ import numpy as np
 import pytest
 
 from ccbm.data import (
+    DATASETS,
     _derm7pt_diagnosis_class,
     _one_hot_vote_per_group,
     load_derm7pt,
-    load_wbcatt,
 )
 
 
@@ -72,7 +72,7 @@ def test_one_hot_vote_per_group_never_leaves_a_group_all_zero():
 
 
 def test_load_wbcatt_shape_and_groups():
-    data = load_wbcatt("datasets/WBCAtt")
+    data = DATASETS["wbcatt"].load()
     assert data.concept_labels.shape == (10298, 31)
     assert data.class_names == ["Basophil", "Eosinophil", "Lymphocyte", "Monocyte", "Neutrophil"]
     assert len(data.attribute_groups) == 11

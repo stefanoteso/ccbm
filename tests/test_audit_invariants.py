@@ -20,13 +20,12 @@ from ccbm.group_lasso import (
     fit_lasso_multinomial,
 )
 
-_DATASETS = ("cub", "celeba", "derm7pt", "wbcatt")
+_DATASETS = tuple(DATASETS)
 
 
 def _load(key):
-    loader, root = DATASETS[key]
     try:
-        return loader(root)
+        return DATASETS[key].load()
     except (FileNotFoundError, NotADirectoryError):
         pytest.skip(f"{key} data not present")
 
@@ -167,7 +166,7 @@ def test_lambda_cache_keys_cannot_collide_across_regimes():
     import kstar_cdf_vlm as q3
 
     keys = []
-    for key, ds in q2._DATASETS.items():
+    for key, ds in DATASETS.items():
         for r in ("prob", "logit", "relu", "selective"):
             for p in ds.penalties:
                 keys.append(lam_key(q2.REGIME, key, r, p))
@@ -199,7 +198,7 @@ def test_every_repr_places_the_explained_instance_inside_its_own_box():
     import kstar_cdf as q2
 
     k = 6
-    for ds in q2._DATASETS.values():
+    for ds in DATASETS.values():
         geom = q2.cert_geometry(ds, k)
         for repr_name, (_groups, box) in geom.items():
             if box is None:
@@ -218,7 +217,7 @@ def test_every_repr_places_the_explained_instance_inside_its_own_box():
 def test_relu_and_prob_boxes_are_bounded_below_logit_is_not():
     import kstar_cdf as q2
 
-    geom = q2.cert_geometry(q2._DATASETS["cub"], 5)
+    geom = q2.cert_geometry(DATASETS["cub"], 5)
     assert np.all(np.isfinite(geom["relu"][1][0]))  # relu lower bound finite (0)
     assert not np.any(np.isfinite(geom["logit"][1][0]))  # logit lower bound -inf
     assert geom["prob"][1] is None  # default [0,1] + simplex

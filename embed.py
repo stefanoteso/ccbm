@@ -20,8 +20,7 @@ import open_clip
 import torch
 from PIL import Image
 
-from ccbm.data import DATASETS as _DATASETS
-from ccbm.data import BACKBONE_DATASETS
+from ccbm.data import DATASETS
 from ccbm.features import DEFAULT_CLIP_MODEL, feature_path
 
 _OPEN_CLIP_MODELS = {
@@ -112,15 +111,14 @@ def consolidate_chunks(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset", choices=BACKBONE_DATASETS, required=True)
+    parser.add_argument("--dataset", choices=list(DATASETS), required=True)
     parser.add_argument("--model", choices=list(_OPEN_CLIP_MODELS), required=True)
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--batch-size", type=int, default=256)
     args = parser.parse_args()
 
     print(f"loading {args.dataset}...", flush=True)
-    loader, default_root = _DATASETS[args.dataset]
-    data = loader(default_root)
+    data = DATASETS[args.dataset].load()
     print(f"{len(data.image_paths)} images, {len(data.attribute_names)} concepts")
 
     out_path = feature_path(args.dataset, args.model)

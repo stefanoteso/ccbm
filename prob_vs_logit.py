@@ -40,7 +40,8 @@ from ccbm.cdf import DENSE_LAM, fit_cache_path, load_or_fit
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
 from ccbm.tables import build_rows, concept_micro_f1, micro_f1, write_csv, write_tex
-from kstar_cdf import REGIME, _DATASETS, cert_geometry, load_probes, repr_matrices
+from ccbm.data import DATASETS
+from kstar_cdf import REGIME, cert_geometry, load_probes, repr_matrices
 
 _CSV_PATH = Path("results/prob_vs_logit.csv")
 _TEX_PATH = Path("results/prob_vs_logit.tex")
@@ -49,7 +50,7 @@ _REPRS = ("prob", "logit")
 
 
 def run_dataset(key: str, refit: bool) -> list[dict]:
-    ds = _DATASETS[key]
+    ds = DATASETS[key]
     feat = load_features(feature_path(ds.key))
     is_train, is_test = feat["split"] == 0, feat["split"] == 2
     Z_tr, C_gt_tr = feat["features"][is_train], feat["concept_labels"][is_train]
@@ -93,7 +94,7 @@ def _tex_lines(rows: list[dict]) -> list[str]:
         r"    {\sc Dataset} & {\sc prob} & {\sc logit} & {\sc prob} & {\sc logit} \\",
         r"    \midrule",
     ]
-    for key, ds in _DATASETS.items():
+    for key, ds in DATASETS.items():
         d = by_dataset.get(key)
         if not d or not all(r in d for r in _REPRS):
             continue
@@ -107,8 +108,8 @@ def _tex_lines(rows: list[dict]) -> list[str]:
 def main() -> None:
     args = sys.argv[1:]
     refit = "--refit" in args
-    requested = [a for a in args if a != "--refit"] or list(_DATASETS)
-    rows = build_rows(_CSV_PATH, _DATASETS, requested, refit,
+    requested = [a for a in args if a != "--refit"] or list(DATASETS)
+    rows = build_rows(_CSV_PATH, DATASETS, requested, refit,
                       lambda key: run_dataset(key, refit))
     write_csv(_CSV_PATH, _CSV_FIELDS, rows)
     write_tex(_TEX_PATH, _tex_lines(rows))

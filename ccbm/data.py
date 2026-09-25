@@ -372,15 +372,47 @@ def load_derm7pt(root: str | Path) -> Data:
     )
 
 
-# dataset key -> (loader, default data-root).
-DATASETS: dict[str, tuple[Callable[[str], Data], str]] = {
-    "cub": (load_cub, "datasets/CUB_200_2011"),
-    "celeba": (load_celeba, "datasets/CelebA"),
-    "derm7pt": (load_derm7pt, "datasets/Derm7pt"),
-    "wbcatt": (load_wbcatt, "datasets/WBCAtt"),
-}
+@dataclass(frozen=True)
+class DatasetSpec:
+    """Everything the pipeline knows about one dataset: where it lives, how
+    to load it, what it is called in the paper, and which inference-layer
+    penalties apply to it. The one place to look, and the one place to edit."""
 
-# The datasets usable with embed.py and --backbone. Currently every entry of
-# DATASETS, but kept separate and explicit so embed.py and the CDF drivers
-# can't disagree about which those are if a concept-free dataset is added back.
-BACKBONE_DATASETS = ("cub", "celeba", "derm7pt", "wbcatt")
+    key: str  # also the key into DATASETS and into ccbm.features.feature_path
+    display: str
+    loader: Callable[[str | Path], Data]
+    root: str
+    # One-hot categorical concepts. False only for CelebA, whose 39 concepts
+    # are independent binaries: the probabilistic C* has no simplex, and
+    # group lasso has no structure to exploit (with a 2-class target every
+    # group is a 2-vector), so it is not run there.
+    has_real_groups: bool
+
+    def load(self) -> Data:
+        return self.loader(self.root)
+
+    @property
+    def real_groups(self) -> list[np.ndarray]:
+        """The dataset's one-hot attribute groups; [] for CelebA. Loads the
+        dataset, so call it once per run, not per cell."""
+        return self.load().attribute_groups if self.has_real_groups else []
+
+    @property
+    def model_dir(self) -> Path:
+        """Where this dataset's cached concept probes live."""
+        return Path(f"models/{self.key}_backbone")
+
+    @property
+    def penalties(self) -> tuple[str, ...]:
+        """Inference-layer penalties that apply: group lasso needs groups."""
+        return ("dense", "enet", "glasso") if self.has_real_groups else ("dense", "enet")
+
+
+DATASETS: dict[str, DatasetSpec] = {
+    ds.key: ds for ds in (
+        DatasetSpec("celeba", "CelebA", load_celeba, "datasets/CelebA", has_real_groups=False),
+        DatasetSpec("cub", "CUB", load_cub, "datasets/CUB_200_2011", has_real_groups=True),
+        DatasetSpec("derm7pt", "Derm7pt", load_derm7pt, "datasets/Derm7pt", has_real_groups=True),
+        DatasetSpec("wbcatt", "WBCAtt", load_wbcatt, "datasets/WBCAtt", has_real_groups=True),
+    )
+}

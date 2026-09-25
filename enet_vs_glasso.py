@@ -14,8 +14,8 @@ plots certify over, so this table cannot drift from what Figure 2 shows.
 Concept F1 is penalty-independent (same probe either way) and reported once
 per dataset.
 
-CelebA is skipped: it has no attribute groups, so Group Lasso collapses to
-Lasso there (see kstar_cdf.py's _NO_GLASSO), matching Figure 2's own skip.
+CelebA is skipped: it has no attribute groups, so group lasso does not apply
+(see ccbm.data.DATASETS), matching Figure 2's own skip.
 
 Output: results/enet_vs_glasso.{csv,tex}. Skips a dataset already written
 unless --refit, which recomputes the rows but REUSES the cached fits -- a
@@ -43,7 +43,8 @@ from ccbm.cdf import fit_cache_path, load_lambda_cache, load_or_fit, resolve_lam
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
 from ccbm.tables import build_rows, concept_micro_f1, micro_f1, write_csv, write_tex
-from kstar_cdf import REGIME, _DATASETS, cert_geometry, load_probes, repr_matrices
+from ccbm.data import DATASETS
+from kstar_cdf import REGIME, cert_geometry, load_probes, repr_matrices
 from kstar_cdf_vlm import REGIME as VLM_REGIME
 from kstar_cdf_vlm import REPR as VLM_REPR
 from kstar_cdf_vlm import VOCABS, load_scores, scores_path
@@ -52,17 +53,18 @@ _CSV_PATH = Path("results/enet_vs_glasso.csv")
 _TEX_PATH = Path("results/enet_vs_glasso.tex")
 _CSV_FIELDS = ["dataset", "penalty", "concept_f1", "label_f1"]
 _PENALTIES = ("dense", "enet", "glasso")
-_SKIP = {"celeba": "no attribute groups for glasso to exploit"}
+_SKIP = {k: "no attribute groups for glasso to exploit"
+         for k, ds in DATASETS.items() if "glasso" not in ds.penalties}
 
 # The VLM half of the table: the three vocabularies, in the paper's order.
 _VLM_KEYS = ("lfcbm_cub_filtered", "vlgcbm_cub_filtered", "labo_cub_filtered")
-_DISPLAY = {k: ds.display for k, ds in _DATASETS.items()}
+_DISPLAY = {k: ds.display for k, ds in DATASETS.items()}
 _DISPLAY.update({k: VOCABS[k][0] for k in _VLM_KEYS})
-_ALL_KEYS = list(_DATASETS) + list(_VLM_KEYS)
+_ALL_KEYS = list(DATASETS) + list(_VLM_KEYS)
 
 
 def run_dataset(key: str, cache: dict) -> list[dict]:
-    ds = _DATASETS[key]
+    ds = DATASETS[key]
     feat = load_features(feature_path(ds.key))
     is_train, is_test = feat["split"] == 0, feat["split"] == 2
     Z_tr, C_gt_tr = feat["features"][is_train], feat["concept_labels"][is_train]
@@ -146,7 +148,7 @@ def _tex_lines(rows: list[dict]) -> list[str]:
             )
         return out
 
-    lines += emit(_DATASETS)
+    lines += emit(DATASETS)
     vlm = emit(_VLM_KEYS)
     if vlm:
         lines += [r"    \midrule"] + vlm

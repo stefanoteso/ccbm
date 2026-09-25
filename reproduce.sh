@@ -157,21 +157,13 @@ echo "### Phase 3: dataset statistics ###"
 uv run python - <<'PY'
 from ccbm.data import DATASETS
 
-TEMP = [
-    ("CUB", "cub"),
-    ("CelebA", "celeba"),
-    ("Derm7pt", "derm7pt"),
-    ("WBCAtt", "wbcatt")
-]
-
-for name, key in TEMP:
-    loader, root = DATASETS[key]
+for ds in DATASETS.values():
     try:
-        d = loader(root)
+        d = ds.load()
     except (FileNotFoundError, NotADirectoryError) as e:
-        print(f"{name:15s} (skipped: {e})")
+        print(f"{ds.display:15s} (skipped: {e})")
         continue
-    print(f"{name:15s} classes={len(d.class_names):4d}  concepts={d.concept_labels.shape[1]:4d}  "
+    print(f"{ds.display:15s} classes={len(d.class_names):4d}  concepts={d.concept_labels.shape[1]:4d}  "
           f"categorical={len(d.attribute_groups):3d}  train={int((d.split == 0).sum()):7d}  "
           f"val={int((d.split == 1).sum()):6d}  test={int((d.split == 2).sum()):6d}")
 PY

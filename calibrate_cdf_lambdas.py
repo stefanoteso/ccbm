@@ -36,6 +36,7 @@ from ccbm.cdf import (
     load_lambda_cache,
     save_lambda_cache,
 )
+from ccbm.data import DATASETS
 from ccbm.features import feature_path, load_features
 from ccbm.model import label_f1
 from ccbm.parallel import init_single_threaded_worker
@@ -165,7 +166,7 @@ def calibrate_selective(C_tr, y_tr, C_sel, y_sel, dense_f1, dense_micro, tag) ->
 
 
 def run_backbone(cache: dict) -> None:
-    for key, ds in q2._DATASETS.items():
+    for key, ds in DATASETS.items():
         print(f"=== backbone/{key} ===", flush=True)
         if not feature_path(ds.key).exists():
             print(f"  (skipping {key} -- {feature_path(ds.key)} not present)", flush=True)

@@ -65,6 +65,7 @@ from ccbm.experiments import (
     minimal_heuristic_k,
     seed_orders,
 )
+from ccbm.data import DATASETS
 from ccbm.features import feature_path, load_features
 from ccbm.heuristics import topk_activation, topk_product, topk_weight
 from ccbm.oracle import grow_shrink, oracle, oracle_calls, reset_oracle_calls, shrink
@@ -103,7 +104,7 @@ def cells(regimes, penalties, only_keys) -> list[tuple[str, str, str, str, str]]
     out = []
     for regime in regimes:
         if regime == "backbone":
-            specs = [(k, ds.display, "prob", ds.penalties) for k, ds in q2._DATASETS.items()]
+            specs = [(k, ds.display, "prob", ds.penalties) for k, ds in DATASETS.items()]
         else:
             # name the dataset alongside the vocabulary, so the label stays
             # self-contained next to the other two regimes' dataset names.
@@ -127,7 +128,7 @@ def load_cell(regime: str, key: str, repr_name: str):
     """(C_tr, y_tr, C_te, groups, box) for one cell, built by the SAME loaders
     the CDF drivers use. Cached so the penalties of one cell share a load."""
     if regime == "backbone":
-        ds = q2._DATASETS[key]
+        ds = DATASETS[key]
         feat = load_features(feature_path(ds.key))
         is_train = feat["split"] == 0
         Z_tr = feat["features"][is_train]

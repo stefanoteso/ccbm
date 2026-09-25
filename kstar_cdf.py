@@ -1,24 +1,11 @@
 """Q2: k*/grow-shrink CDF plots on the real CLIP-backbone datasets.
 
 Four concept representations x three sparsification strategies per dataset.
-Representations differ ONLY in the adversary's admissible set C*:
+Representations differ ONLY in the adversary's admissible set C*.
 
-  * "prob"      -- cached probe (sigmoid + softmax per group). C* = [0,1]^k
-                   + simplex per group. BOUNDED and declared.
-  * "logit"     -- independent probe (groups=[]), raw affine scores.
-                   C* = R^k. UNBOUNDED: Prop 1 applies.
-  * "relu"      -- max(0, logit). C* = [0,+inf)^k. Coordinatewise monotone,
-                   so no oracle change needed; escapes Prop 1's total
-                   collapse but still admits no compact explanations.
-  * "selective" -- Selective CBM (Schrodi et al. 2025): pi(c) = max(0, c-o),
-                   o trainable. Certified in pi-space over the gate-
-                   transformed box (see ccbm.selective). One cell per
-                   dataset, not crossed with the penalties -- it's a
-                   model with its own elastic net, not a fifth penalty.
-
-CelebA has no attribute categories, so its "prob" has no simplex, and group
-lasso is omitted: with a 2-class target every group is a 2-vector, which makes
-the penalty an unstructured one wearing a structured label.
+Which datasets exist, where they live and which penalties apply to each
+(CelebA has no attribute categories, so no simplex and no group lasso) is in
+ccbm.data.DATASETS.
 
 Lambdas come from results/cdf_lambdas.json; a missing one skips the cell.
 Skips a cell whose output PDF already exists -- pass --refit to force it.
@@ -37,7 +24,6 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUME
 
 import pickle
 import sys
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -54,38 +40,13 @@ from ccbm.cdf import (
     sample_idx,
 )
 from ccbm.cdf import save_kstar
-from ccbm.data import DATASETS
+from ccbm.data import DATASETS, DatasetSpec
 from ccbm.experiments import load_test_features_and_labels
 from ccbm.features import feature_path, load_features
 from ccbm.model import fit_concept_probe, label_f1
 from ccbm.selective import fit_selective_layer, gate, gate_box
 
 REGIME = "backbone"
-
-_ALL_PENALTIES = ("dense", "enet", "glasso")
-# CelebA: no attribute groups, and a 2-class target leaves group lasso with
-# nothing structured to exploit.
-_NO_GLASSO = ("dense", "enet")
-
-
-@dataclass(frozen=True)
-class DatasetConfig:
-    key: str  # ccbm.data.DATASETS key / feature_path key
-    display: str
-    model_dir: Path
-    has_real_groups: bool  # False only for CelebA: no attribute categories at all
-    penalties: tuple[str, ...] = field(default=_ALL_PENALTIES)
-
-
-_DATASETS = {
-    "celeba": DatasetConfig("celeba", "CelebA", Path("models/celeba_backbone"),
-                            has_real_groups=False, penalties=_NO_GLASSO),
-    "cub": DatasetConfig("cub", "CUB", Path("models/cub_backbone"), has_real_groups=True),
-    "derm7pt": DatasetConfig("derm7pt", "Derm7pt", Path("models/derm7pt_backbone"),
-                             has_real_groups=True),
-    "wbcatt": DatasetConfig("wbcatt", "WBCAtt", Path("models/wbcatt_backbone"),
-                            has_real_groups=True),
-}
 
 def _load_or_fit_probe(path: Path, Z_tr, C_gt_tr, groups: list) -> "object":
     """Cached concept probe at `path`, fit on the train split if absent.
@@ -103,13 +64,13 @@ def _load_or_fit_probe(path: Path, Z_tr, C_gt_tr, groups: list) -> "object":
     return probe
 
 
-def load_probes(ds: DatasetConfig, Z_tr: np.ndarray, C_gt_tr: np.ndarray):
+def load_probes(ds: DatasetSpec, Z_tr: np.ndarray, C_gt_tr: np.ndarray):
     """(prob_probe, raw_probe). For datasets with real attribute groups the
     unbounded representations use a SEPARATE independently-fit probe
     (groups=[]) so that "logit" really is the fully unstructured endpoint
     rather than the grouped probe's per-class decision scores. CelebA has no
     groups at all, so one probe serves both."""
-    groups = _real_groups(ds)
+    groups = ds.real_groups
     prob_probe = _load_or_fit_probe(ds.model_dir / "_probe.pkl", Z_tr, C_gt_tr, groups)
     if not ds.has_real_groups:
         return prob_probe, prob_probe
@@ -131,18 +92,10 @@ def repr_matrices(prob_probe, raw_probe, Z) -> dict[str, np.ndarray]:
     }
 
 
-def _real_groups(ds: DatasetConfig) -> list:
-    """The dataset's one-hot attribute groups; [] for CelebA, which has none."""
-    if not ds.has_real_groups:
-        return []
-    loader, default_root = DATASETS[ds.key]
-    return loader(default_root).attribute_groups
-
-
-def cert_geometry(ds: DatasetConfig, k: int) -> dict[str, tuple]:
+def cert_geometry(ds: DatasetSpec, k: int) -> dict[str, tuple]:
     """{repr: (cert_groups, box)}. `box=None` means ccbm.experiments' default
     [0,1] plus the simplex on each group in cert_groups."""
-    real_groups = _real_groups(ds)
+    real_groups = ds.real_groups
     return {
         "prob": (real_groups, None),
         "logit": ([], (np.full(k, -np.inf), np.full(k, np.inf))),
@@ -150,7 +103,7 @@ def cert_geometry(ds: DatasetConfig, k: int) -> dict[str, tuple]:
     }
 
 
-def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
+def run_dataset(ds: DatasetSpec, refit: bool = False) -> None:
     cache = load_lambda_cache()
     feat = load_features(feature_path(ds.key))
     is_train = feat["split"] == 0
@@ -180,10 +133,8 @@ def run_dataset(ds: DatasetConfig, refit: bool = False) -> None:
 
 
 def _run_selective(ds, raw_probe, Z_tr, y_tr, Z_te, y_te, idx, cache, refit) -> None:
-    """One cell per dataset. Applied to the RAW (unbounded) activations,
-    matching the paper, where the gate sits on frozen similarity scores.
-    Certified in pi-space: exact, because pi is coordinatewise monotone (see
-    ccbm.selective.gate_box)."""
+    """Applied to the RAW (unbounded) activations, where the gate sits on
+    frozen similarity scores."""
     out_path = OUT_DIR / f"kstar_cdf_{ds.key}_selective_enet.pdf"
     if out_path.exists() and not refit:
         print(f"[{ds.key}/selective/enet] {out_path} present, skipping "
@@ -220,12 +171,12 @@ def _run_selective(ds, raw_probe, Z_tr, y_tr, Z_te, y_te, idx, cache, refit) -> 
 def main() -> None:
     args = sys.argv[1:]
     refit = "--refit" in args
-    requested = [a for a in args if a != "--refit"] or list(_DATASETS)
+    requested = [a for a in args if a != "--refit"] or list(DATASETS)
     for key in requested:
-        if key not in _DATASETS:
-            raise SystemExit(f"unknown dataset {key!r}; choices: {list(_DATASETS)}")
+        if key not in DATASETS:
+            raise SystemExit(f"unknown dataset {key!r}; choices: {list(DATASETS)}")
         print(f"=== {key} ===", flush=True)
-        run_dataset(_DATASETS[key], refit=refit)
+        run_dataset(DATASETS[key], refit=refit)
 
 
 if __name__ == "__main__":
